@@ -1,0 +1,12 @@
+psql -d arpa_pro -c "
+CREATE TABLE IF NOT EXISTS who_atc_ddd_combinations (
+    combo_ddd_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    atc_code TEXT NOT NULL REFERENCES who_atc_codes(atc_code) ON DELETE CASCADE,
+    brand_name TEXT,
+    dosage_form TEXT,
+    ingredients TEXT NOT NULL,
+    ddd_comb TEXT NOT NULL,
+    UNIQUE NULLS NOT DISTINCT (atc_code, brand_name, dosage_form, ingredients, ddd_comb)
+);
+CREATE INDEX IF NOT EXISTS idx_who_combo_atc_code ON who_atc_ddd_combinations(atc_code);
+"

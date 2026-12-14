@@ -1,0 +1,2545 @@
+import json
+import logging
+import os
+import re
+from decimal import Decimal
+from pathlib import Path
+from typing import Literal
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+import psycopg
+from google import genai
+from google.genai import types
+
+from importers.eka_client import sync_eka_search_to_db
+from salt_forms import merge_salt_duplicates, moiety_key
+
+load_dotenv()
+
+logger = logging.getLogger("arpa")
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+DEFAULT_DB_URL = os.getenv("ARPA_DATABASE_URL", "dbname=arpa_pro")
+
+app = FastAPI(
+    title="ARPA_Pro Drug Intelligence & Clinical Audit API",
+    description=(
+        "Indian medicine brand-to-composition lookup, NRCeS clinical safety, "
+        "ICH M12 PK mechanisms, Scheife DDI evidence grading, NICE NG5 rules, "
+        "ChEMBL 37 human protein targets & Reactome pathways, and Phase 6 "
+        "clinical safety registries."
+    ),
+    version="2.2.0",
+)
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+TOPICAL_FORM_KEYWORDS = (
+    "gel", "cream", "ointment", "lotion", "shampoo", "powder",
+    "paste", "foam", "liniment", "rub", "wash", "soap",
+)
+SENSORY_FORM_KEYWORDS = ("eye", "ear", "ophthalmic", "otic", "nasal")
+
+SEVERITY_ORDER = {"Contraindicated": 1, "Major": 2, "Moderate": 3, "Minor": 4}
+EVIDENCE_ORDER = {"High": 1, "Moderate": 2, "Low": 3, "Theoretical": 4}
+NICE_SEV_ORDER = {"High": 1, "Moderate": 2, "Advisory": 3}
+
+ACTIVATING_ACTIONS = {
+    "AGONIST", "PARTIAL AGONIST", "ACTIVATOR", "OPENER",
+    "POSITIVE ALLOSTERIC MODULATOR", "POSITIVE MODULATOR",
+}
+BLOCKING_ACTIONS = {
+    "ANTAGONIST", "INHIBITOR", "BLOCKER", "INVERSE AGONIST",
+    "NEGATIVE ALLOSTERIC MODULATOR", "NEGATIVE MODULATOR",
+}
+
+ALL_ORGAN_SYSTEMS = (
+    "HEPATOTOXICITY",
+    "NEPHROTOXICITY",
+    "CARDIOTOXICITY",
+    "NEUROTOXICITY",
+    "HEMATOLOGICAL",
+    "GASTROINTESTINAL",
+    "PULMONARY",
+    "REPRODUCTIVE",
+)
+
+ORGAN_RISK_ORDER = {
+    "HIGH_ESTABLISHED": 1,
+    "MODERATE_ESTABLISHED": 2,
+    "CONDITIONAL_OR_DOSE_DEPENDENT": 3,
+    "LOW_OR_RARE": 4,
+}
+
+
+def fmt_num(val) -> str | None:
+    if val is None:
+        return None
+    return f"{float(val):g}"
+
+
+def is_topical_dosage_form(dosage_form: str | None) -> bool:
+    dform = (dosage_form or "").lower()
+    return any(k in dform for k in TOPICAL_FORM_KEYWORDS)
+
+
+def table_exists(cur: psycopg.Cursor, table_name: str) -> bool:
+    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (table_name,))
+    row = cur.fetchone()
+    return bool(row and row[0])
+
+
+# Every clinical check reads its own table. A table that is missing or empty makes
+# that check vanish without a trace — this is exactly how the QT/serotonin,
+# kidney and pregnancy checks stayed silently switched off. The audit therefore
+# reports what it could NOT check, so an incomplete result never looks clean.
+CLINICAL_CHECK_TABLES: tuple[tuple[str, str], ...] = (
+    ("ddi_evidence_rules", "Drug-drug interactions (Scheife / ICH M12)"),
+    ("nice_review_rules", "NICE NG5 prescribing review"),
+    ("ingredient_pk_mechanisms", "Enzyme & transporter (PK) pathways"),
+    ("ingredient_target_actions", "Molecular targets & pathways"),
+    ("ingredient_clinical_metadata", "NRCeS clinical profiles"),
+    ("ingredient_organ_toxicity", "Organ toxicity profiles"),
+    ("ingredient_renal_thresholds", "Kidney (eGFR) dose rules"),
+    ("ingredient_qt_serotonin_registry", "QT prolongation & serotonin burden"),
+    ("ingredient_pregnancy_risks", "Pregnancy & lactation risks"),
+)
+
+
+def clinical_coverage(cur: psycopg.Cursor) -> list[dict]:
+    """Return the checks that cannot run, with the reason, so the caller can say so."""
+    skipped: list[dict] = []
+    for table, label in CLINICAL_CHECK_TABLES:
+        if not table_exists(cur, table):
+            skipped.append({"check": label, "table": table, "reason": "table missing from database"})
+            continue
+        cur.execute(f"SELECT EXISTS (SELECT 1 FROM {table} LIMIT 1)")
+        row = cur.fetchone()
+        if not (row and row[0]):
+            skipped.append({"check": label, "table": table, "reason": "no data loaded"})
+    return skipped
+
+
+def get_scientific_references_map(cur: psycopg.Cursor) -> dict[str, dict]:
+    if not table_exists(cur, "scientific_references"):
+        return {}
+    cur.execute(
+        """
+        SELECT ref_code, title, organization, publication_year, category, citation_text, url
+        FROM scientific_references
+        ORDER BY ref_code
+        """
+    )
+    return {
+        r[0]: {
+            "ref_code": r[0],
+            "title": r[1],
+            "organization": r[2],
+            "publication_year": r[3],
+            "category": r[4],
+            "citation_text": r[5],
+            "url": r[6],
+        }
+        for r in cur.fetchall()
+    }
+
+
+def get_entity_identifiers(cur: psycopg.Cursor, entity_type: str, entity_id: str) -> dict[str, list[str]]:
+    cur.execute(
+        """
+        SELECT identifier_type, identifier_value::text
+        FROM drug_identifiers
+        WHERE entity_type = %s AND entity_id = %s
+        ORDER BY identifier_type, identifier_value
+        """,
+        (entity_type, entity_id),
+    )
+    out: dict[str, list[str]] = {}
+    for id_type, id_val in cur.fetchall():
+        out.setdefault(id_type, []).append(id_val)
+    return out
+
+
+def get_moiety_equivalents(cur: psycopg.Cursor, ingredient_ids: list[str]) -> dict[str, list[str]]:
+    """Map each ingredient to every ingredient row of the same active molecule (itself first).
+
+    The catalogue stores salts as separate ingredients, but each safety registry is
+    keyed on only one of them: the clopidogrel rules sit on "Clopidogrel" while most
+    Indian brands contain "Clopidogrel bisulfate". Without this the rule exists and
+    never fires.
+    """
+    if not ingredient_ids:
+        return {}
+    cur.execute("SELECT ingredient_id, generic_name::text FROM ingredients")
+    names = dict(cur.fetchall())
+    by_key: dict[str, list[str]] = {}
+    for iid, name in names.items():
+        by_key.setdefault(moiety_key(name), []).append(iid)
+    out: dict[str, list[str]] = {}
+    for iid in ingredient_ids:
+        key = moiety_key(names.get(iid))
+        siblings = sorted(
+            (i for i in by_key.get(key, []) if i != iid),
+            key=lambda i: ((names[i] or "").lower() != key, len(names[i] or ""), i),
+        )
+        out[iid] = [iid, *siblings]
+    return out
+
+
+def fetch_registry_rows(cur: psycopg.Cursor, sql: str, ingredient_ids: list[str]) -> list[tuple]:
+    """Run a registry query whose first column is ingredient_id, across salt forms.
+
+    An ingredient's own rows win; otherwise the rows of ONE sibling salt are used
+    (never several, which would duplicate alerts). Rows come back relabelled with
+    the prescribed ingredient's id, in the query's own order.
+    """
+    equivalents = get_moiety_equivalents(cur, ingredient_ids)
+    cur.execute(sql, (sorted({e for eq in equivalents.values() for e in eq}),))
+    rows = cur.fetchall()
+    have = {r[0] for r in rows}
+    targets: dict[str, list[str]] = {}
+    for iid, eq in equivalents.items():
+        source = next((e for e in eq if e in have), None)
+        if source:
+            targets.setdefault(source, []).append(iid)
+    return [(iid, *r[1:]) for r in rows for iid in targets.get(r[0], [])]
+
+
+def get_pk_mechanisms_map(cur: psycopg.Cursor, ingredient_ids: list[str]) -> dict[str, list[dict]]:
+    if not ingredient_ids or not table_exists(cur, "ingredient_pk_mechanisms"):
+        return {}
+    registry_rows = fetch_registry_rows(
+        cur,
+        """
+        SELECT
+            ingredient_id, pathway_type, pathway_name, role, potency_or_class,
+            auc_change_band, is_regulatory_index, is_nti, clinical_note, ref_code
+        FROM ingredient_pk_mechanisms
+        WHERE ingredient_id = ANY(%s)
+        ORDER BY is_nti DESC, pathway_type, pathway_name, role
+        """,
+        ingredient_ids,
+    )
+    out: dict[str, list[dict]] = {}
+    for r in registry_rows:
+        out.setdefault(r[0], []).append(
+            {
+                "pathway_type": r[1],
+                "pathway_name": r[2],
+                "role": r[3],
+                "potency_or_class": r[4],
+                "auc_change_band": r[5],
+                "is_regulatory_index": bool(r[6]),
+                "is_nti": bool(r[7]),
+                "clinical_note": r[8],
+                "ref_code": r[9],
+            }
+        )
+    return out
+
+
+def get_molecular_targets_map(cur: psycopg.Cursor, ingredient_ids: list[str]) -> dict[str, list[dict]]:
+    """Fetch ChEMBL 37 targets, UniProt subunits, and Reactome pathways per ingredient."""
+    if not ingredient_ids or not table_exists(cur, "ingredient_target_actions") or not table_exists(cur, "biological_targets"):
+        return {}
+
+    cur.execute(
+        """
+        SELECT
+            a.ingredient_id, t.target_id, t.pref_name, t.target_type, t.target_class,
+            t.organism, t.is_human, t.primary_uniprot_id, t.primary_gene_symbol, t.ec_number,
+            a.action_type, a.mechanism_of_action, a.direct_interaction, a.disease_efficacy,
+            a.molecule_chembl_id, a.match_method, a.ref_code
+        FROM ingredient_target_actions a
+        JOIN biological_targets t ON t.target_id = a.target_id
+        WHERE a.ingredient_id = ANY(%s)
+        ORDER BY t.is_human DESC, a.disease_efficacy DESC NULLS LAST, t.target_class, t.pref_name
+        """,
+        (ingredient_ids,),
+    )
+    action_rows = cur.fetchall()
+    if not action_rows:
+        return {}
+
+    target_ids = sorted({r[1] for r in action_rows})
+
+    components_by_target: dict[str, list[dict]] = {}
+    if table_exists(cur, "target_protein_components"):
+        cur.execute(
+            """
+            SELECT target_id, uniprot_accession, gene_symbol, protein_name, ec_number
+            FROM target_protein_components
+            WHERE target_id = ANY(%s)
+            ORDER BY target_id, uniprot_accession
+            """,
+            (target_ids,),
+        )
+        for tid, acc, gene, pname, ec in cur.fetchall():
+            components_by_target.setdefault(tid, []).append(
+                {
+                    "uniprot_accession": acc,
+                    "gene_symbol": gene,
+                    "protein_name": pname,
+                    "ec_number": ec,
+                }
+            )
+
+    pathways_by_target: dict[str, list[dict]] = {}
+    if table_exists(cur, "target_pathways") and table_exists(cur, "biological_pathways"):
+        cur.execute(
+            """
+            SELECT tp.target_id, bp.pathway_id, bp.pathway_name, bp.url, tp.uniprot_accession
+            FROM target_pathways tp
+            JOIN biological_pathways bp ON bp.pathway_id = tp.pathway_id
+            WHERE tp.target_id = ANY(%s)
+            ORDER BY bp.pathway_name
+            """,
+            (target_ids,),
+        )
+        for tid, pid, pname, purl, acc in cur.fetchall():
+            pathways_by_target.setdefault(tid, []).append(
+                {
+                    "pathway_id": pid,
+                    "pathway_name": pname,
+                    "url": purl or f"https://reactome.org/content/detail/{pid}",
+                    "uniprot_accession": acc,
+                }
+            )
+
+    out: dict[str, list[dict]] = {}
+    for (
+        ing_id, tid, pref_name, ttype, tclass, org, is_human,
+        p_uniprot, p_gene, ec_num, act_type, moa, direct, efficacy,
+        mol_chembl, match_method, ref_code
+    ) in action_rows:
+        comps = components_by_target.get(tid, [])
+        pws = pathways_by_target.get(tid, [])
+        uniprot_ids = sorted({c["uniprot_accession"] for c in comps if c["uniprot_accession"]})
+        if p_uniprot and p_uniprot not in uniprot_ids:
+            uniprot_ids.insert(0, p_uniprot)
+        gene_symbols = sorted({c["gene_symbol"] for c in comps if c["gene_symbol"]})
+        if p_gene and p_gene not in gene_symbols:
+            gene_symbols.insert(0, p_gene)
+
+        out.setdefault(ing_id, []).append(
+            {
+                "target_id": tid,
+                "target_name": pref_name,
+                "target_type": ttype,
+                "target_class": tclass,
+                "organism": org,
+                "is_human": bool(is_human),
+                "primary_uniprot_id": p_uniprot,
+                "primary_gene_symbol": p_gene,
+                "uniprot_ids": uniprot_ids,
+                "gene_symbols": gene_symbols,
+                "ec_number": ec_num,
+                "action_type": act_type,
+                "mechanism_of_action": moa,
+                "direct_interaction": direct,
+                "disease_efficacy": efficacy,
+                "molecule_chembl_id": mol_chembl,
+                "match_method": match_method,
+                "ref_code": ref_code,
+                "reactome_pathways": pws,
+            }
+        )
+    return out
+
+
+def compute_shared_targets_and_pathways(
+    unique_ingredients: dict[str, dict],
+) -> tuple[list[dict], list[dict]]:
+    """Detect human targets hit by 2+ drugs and Reactome pathways where 2+ drugs converge."""
+    target_buckets: dict[str, dict] = {}
+    pathway_buckets: dict[str, dict] = {}
+
+    for u in unique_ingredients.values():
+        ing_id = u["ingredient_id"]
+        ing_name = u["generic_name"]
+        brands = sorted(set(u["brands"]))
+
+        for t in u.get("molecular_targets") or []:
+            if not t.get("is_human"):
+                continue
+
+            tid = t["target_id"]
+            tb = target_buckets.setdefault(
+                tid,
+                {
+                    "target_id": tid,
+                    "target_name": t["target_name"],
+                    "target_class": t["target_class"],
+                    "primary_uniprot_id": t["primary_uniprot_id"],
+                    "primary_gene_symbol": t["primary_gene_symbol"],
+                    "uniprot_ids": t["uniprot_ids"],
+                    "drugs_map": {},
+                },
+            )
+            tb["drugs_map"][ing_id] = {
+                "ingredient_id": ing_id,
+                "generic_name": ing_name,
+                "brands": brands,
+                "action_type": t["action_type"],
+                "mechanism_of_action": t["mechanism_of_action"],
+            }
+
+            for pw in t.get("reactome_pathways") or []:
+                pid = pw["pathway_id"]
+                pb = pathway_buckets.setdefault(
+                    pid,
+                    {
+                        "pathway_id": pid,
+                        "pathway_name": pw["pathway_name"],
+                        "url": pw["url"],
+                        "contributors": {},
+                    },
+                )
+                contrib = pb["contributors"].setdefault(
+                    ing_id,
+                    {
+                        "ingredient_id": ing_id,
+                        "generic_name": ing_name,
+                        "brands": brands,
+                        "targets": [],
+                    },
+                )
+                t_summary = {
+                    "target_id": tid,
+                    "target_name": t["target_name"],
+                    "target_class": t["target_class"],
+                    "gene_symbol": t["primary_gene_symbol"],
+                    "uniprot_id": t["primary_uniprot_id"],
+                    "action_type": t["action_type"],
+                }
+                if t_summary not in contrib["targets"]:
+                    contrib["targets"].append(t_summary)
+
+    shared_targets: list[dict] = []
+    for tb in target_buckets.values():
+        if len(tb["drugs_map"]) < 2:
+            continue
+        drugs_list = list(tb["drugs_map"].values())
+        actions = {d["action_type"].upper() for d in drugs_list}
+        has_act = bool(actions & ACTIVATING_ACTIONS)
+        has_blk = bool(actions & BLOCKING_ACTIONS)
+        pattern = (
+            "Opposing / Antagonistic Target Modulation"
+            if (has_act and has_blk)
+            else "Convergent / Additive Target Modulation"
+        )
+        shared_targets.append(
+            {
+                "target_id": tb["target_id"],
+                "target_name": tb["target_name"],
+                "target_class": tb["target_class"],
+                "primary_uniprot_id": tb["primary_uniprot_id"],
+                "primary_gene_symbol": tb["primary_gene_symbol"],
+                "uniprot_ids": tb["uniprot_ids"],
+                "interaction_pattern": pattern,
+                "drug_count": len(drugs_list),
+                "drugs": sorted(drugs_list, key=lambda x: x["generic_name"]),
+            }
+        )
+    shared_targets.sort(key=lambda x: (-x["drug_count"], x["target_name"]))
+
+    shared_pathways: list[dict] = []
+    for pb in pathway_buckets.values():
+        if len(pb["contributors"]) < 2:
+            continue
+        contrib_list = sorted(pb["contributors"].values(), key=lambda x: x["generic_name"])
+        shared_pathways.append(
+            {
+                "pathway_id": pb["pathway_id"],
+                "pathway_name": pb["pathway_name"],
+                "url": pb["url"],
+                "drug_count": len(contrib_list),
+                "drugs": contrib_list,
+            }
+        )
+    shared_pathways.sort(key=lambda x: (-x["drug_count"], x["pathway_name"]))
+    return shared_targets, shared_pathways
+
+
+def get_ingredient_clinical_map(cur: psycopg.Cursor, ingredient_ids: list[str]) -> dict[str, dict]:
+    if not ingredient_ids or not table_exists(cur, "ingredient_clinical_metadata"):
+        return {}
+    cur.execute(
+        """
+        SELECT
+            ingredient_id, substance_description, toxicity, therapeutic_role, indication,
+            contraindication, drug_interactions, drug_classification, regulatory_source,
+            smiles, iupac_name, source, last_updated_on
+        FROM ingredient_clinical_metadata
+        WHERE ingredient_id = ANY(%s)
+        ORDER BY updated_at DESC
+        """,
+        (ingredient_ids,),
+    )
+    out: dict[str, dict] = {}
+    for row in cur.fetchall():
+        if row[0] in out:
+            continue
+        out[row[0]] = {
+            "substance_description": row[1],
+            "toxicity": row[2],
+            "therapeutic_role": row[3],
+            "indication": row[4],
+            "contraindication": row[5],
+            "drug_interactions": row[6],
+            "drug_classification": row[7],
+            "regulatory_source": row[8],
+            "smiles": row[9],
+            "iupac_name": row[10],
+            "source": row[11],
+            "last_updated_on": row[12],
+        }
+    return out
+
+
+def get_generic_clinical_profile(
+    cur: psycopg.Cursor,
+    nrces_generic_id: str | None,
+    ingredient_ids: list[str],
+) -> dict | None:
+    if not table_exists(cur, "generic_clinical_profiles"):
+        return None
+    row = None
+    if nrces_generic_id:
+        cur.execute(
+            """
+            SELECT
+                nrces_generic_id, generic_name, is_combination, therapeutic_role,
+                indication, contraindication, drug_interactions, drug_classification,
+                regulatory_source, source, last_updated_on
+            FROM generic_clinical_profiles
+            WHERE nrces_generic_id = %s
+            LIMIT 1
+            """,
+            (nrces_generic_id,),
+        )
+        row = cur.fetchone()
+
+    if not row and ingredient_ids:
+        cur.execute(
+            """
+            SELECT
+                nrces_generic_id, generic_name, is_combination, therapeutic_role,
+                indication, contraindication, drug_interactions, drug_classification,
+                regulatory_source, source, last_updated_on
+            FROM generic_clinical_profiles
+            WHERE ingredient_ids @> %s::text[]
+              AND ingredient_ids <@ %s::text[]
+              AND (
+                  indication IS NOT NULL
+                  OR contraindication IS NOT NULL
+                  OR drug_interactions IS NOT NULL
+                  OR therapeutic_role IS NOT NULL
+              )
+            ORDER BY
+                (indication IS NOT NULL)::int
+                + (contraindication IS NOT NULL)::int
+                + (drug_interactions IS NOT NULL)::int DESC,
+                updated_at DESC
+            LIMIT 1
+            """,
+            (ingredient_ids, ingredient_ids),
+        )
+        row = cur.fetchone()
+
+    if not row:
+        return None
+    return {
+        "nrces_generic_id": row[0],
+        "generic_name": row[1],
+        "is_combination": bool(row[2]),
+        "therapeutic_role": row[3],
+        "indication": row[4],
+        "contraindication": row[5],
+        "drug_interactions": row[6],
+        "drug_classification": row[7],
+        "regulatory_source": row[8],
+        "source": row[9],
+        "last_updated_on": row[10],
+    }
+
+
+def _append_dedup_note(bucket: list[dict], label: str, text: str | None, source: str | None) -> None:
+    if not text:
+        return
+    norm = re.sub(r"\s+", " ", text.strip().lower())
+    for item in bucket:
+        existing_norm = re.sub(r"\s+", " ", item["text"].strip().lower())
+        if norm == existing_norm or norm in existing_norm:
+            return
+        if existing_norm in norm:
+            item["text"] = text.strip()
+            item["label"] = label
+            return
+    bucket.append({"label": label, "text": text.strip(), "source": source or "NRCeS_CDCI"})
+
+
+def _append_dedup_tags(bucket: list[str], raw: str | None) -> None:
+    if not raw:
+        return
+    for part in re.split(r"[;\n]+", raw):
+        clean = part.strip()
+        if clean and clean.lower() not in {x.lower() for x in bucket}:
+            bucket.append(clean)
+
+
+def build_clinical_summary(composition: list[dict], generic_profile: dict | None) -> dict:
+    indications: list[dict] = []
+    contraindications: list[dict] = []
+    drug_interactions: list[dict] = []
+    toxicity: list[dict] = []
+    descriptions: list[dict] = []
+    therapeutic_roles: list[str] = []
+    drug_classifications: list[str] = []
+    regulatory_sources: list[str] = []
+
+    if generic_profile:
+        g_label = "Combination Profile" if generic_profile.get("is_combination") else "Generic Profile"
+        g_src = generic_profile.get("source")
+        _append_dedup_note(indications, g_label, generic_profile.get("indication"), g_src)
+        _append_dedup_note(contraindications, g_label, generic_profile.get("contraindication"), g_src)
+        _append_dedup_note(drug_interactions, g_label, generic_profile.get("drug_interactions"), g_src)
+        _append_dedup_tags(therapeutic_roles, generic_profile.get("therapeutic_role"))
+        _append_dedup_tags(drug_classifications, generic_profile.get("drug_classification"))
+        _append_dedup_tags(regulatory_sources, generic_profile.get("regulatory_source"))
+
+    for comp in composition:
+        clin = comp.get("clinical")
+        if not clin:
+            continue
+        ing_label, c_src = comp["generic_name"], clin.get("source")
+        _append_dedup_note(indications, ing_label, clin.get("indication"), c_src)
+        _append_dedup_note(contraindications, ing_label, clin.get("contraindication"), c_src)
+        _append_dedup_note(drug_interactions, ing_label, clin.get("drug_interactions"), c_src)
+        _append_dedup_note(toxicity, ing_label, clin.get("toxicity"), c_src)
+        _append_dedup_note(descriptions, ing_label, clin.get("substance_description"), c_src)
+        _append_dedup_tags(therapeutic_roles, clin.get("therapeutic_role"))
+        _append_dedup_tags(drug_classifications, clin.get("drug_classification"))
+        _append_dedup_tags(regulatory_sources, clin.get("regulatory_source"))
+
+    has_data = any((
+        indications, contraindications, drug_interactions, toxicity,
+        descriptions, therapeutic_roles, drug_classifications,
+    ))
+    return {
+        "has_clinical_data": has_data,
+        "generic_profile": generic_profile,
+        "indications": indications,
+        "contraindications": contraindications,
+        "drug_interactions": drug_interactions,
+        "toxicity": toxicity,
+        "descriptions": descriptions,
+        "therapeutic_roles": therapeutic_roles,
+        "drug_classifications": drug_classifications,
+        "regulatory_sources": regulatory_sources,
+    }
+
+
+def get_product_composition(cur: psycopg.Cursor, product_id: str, dosage_form: str = "") -> list[dict]:
+    dform = (dosage_form or "").lower()
+    if is_topical_dosage_form(dform):
+        route_mode = "topical"
+    elif any(k in dform for k in SENSORY_FORM_KEYWORDS):
+        route_mode = "sensory"
+    else:
+        route_mode = "systemic"
+
+    cur.execute(
+        """
+        SELECT
+            i.ingredient_id, i.generic_name::text, pi.strength_value, pi.strength_unit,
+            pi.basis, i.molecular_formula, i.molecular_weight,
+            COALESCE(
+                (
+                    SELECT di.identifier_value::text
+                    FROM drug_identifiers di
+                    WHERE di.entity_type = 'ingredient'
+                      AND di.entity_id = i.ingredient_id
+                      AND di.identifier_type = 'ATC'
+                    ORDER BY
+                        CASE
+                            WHEN %(route_mode)s = 'topical' AND (LEFT(di.identifier_value::text, 1) = 'D' OR LEFT(di.identifier_value::text, 3) = 'M02') THEN 0
+                            WHEN %(route_mode)s = 'sensory' AND LEFT(di.identifier_value::text, 1) IN ('S', 'R') THEN 0
+                            WHEN %(route_mode)s = 'systemic' AND NOT (LEFT(di.identifier_value::text, 1) IN ('D', 'S') OR LEFT(di.identifier_value::text, 3) = 'M02') THEN 0
+                            ELSE 1
+                        END,
+                        di.identifier_value
+                    LIMIT 1
+                ),
+                i.atc_code
+            ) AS primary_atc
+        FROM product_ingredients pi
+        JOIN ingredients i ON i.ingredient_id = pi.ingredient_id
+        WHERE pi.product_id = %(pid)s AND pi.is_active = TRUE
+        ORDER BY pi.strength_value DESC, i.generic_name;
+        """,
+        {"pid": product_id, "route_mode": route_mode},
+    )
+    rows = cur.fetchall()
+    ing_ids = [r[0] for r in rows]
+    clinical_map = get_ingredient_clinical_map(cur, ing_ids)
+    pk_map = get_pk_mechanisms_map(cur, ing_ids)
+    targets_map = get_molecular_targets_map(cur, ing_ids)
+
+    results = []
+    for ing_id, generic, val, unit, basis, mol_formula, mol_weight, atc_code in rows:
+        atc_class = None
+        if atc_code:
+            cur.execute("SELECT atc_name::text FROM who_atc_codes WHERE atc_code = LEFT(%s, 5)", (atc_code,))
+            res = cur.fetchone()
+            atc_class = res[0] if res else None
+
+        ids = get_entity_identifiers(cur, "ingredient", ing_id)
+        pks = pk_map.get(ing_id, [])
+        val_str = fmt_num(val)
+        strength_display = f"{val_str} {unit or ''}".strip() if val_str is not None else "—"
+
+        results.append(
+            {
+                "ingredient_id": ing_id,
+                "generic_name": generic,
+                "strength_value": val_str,
+                "strength_numeric": float(val) if val is not None else None,
+                "strength_unit": unit,
+                "strength_display": strength_display,
+                "basis": basis,
+                "molecular_formula": mol_formula,
+                "molecular_weight": fmt_num(mol_weight),
+                "atc_code": atc_code,
+                "atc_class": atc_class,
+                "cas_number": ids.get("CAS", [None])[0],
+                "unii": ids.get("UNII", [None])[0],
+                "snomed_in": ids.get("SNOMED_IN", [None])[0],
+                "chembl_id": ids.get("CHEMBL_ID", [None])[0],
+                "is_nti": any(m["is_nti"] for m in pks),
+                "pk_mechanisms": pks,
+                "molecular_targets": targets_map.get(ing_id, []),
+                "clinical": clinical_map.get(ing_id),
+                "merged_salt_forms": [],
+            }
+        )
+    # Catalogues often list a base molecule and its salt as two ingredients of the
+    # same product; they are one active moiety (see salt_forms.py).
+    return merge_salt_duplicates(results)
+
+
+def get_product_detail(cur: psycopg.Cursor, product_id: str, match_score: float = 1.0) -> dict | None:
+    cur.execute(
+        """
+        SELECT
+            p.product_id, p.brand_name::text, COALESCE(p.manufacturer, 'Unknown'),
+            COALESCE(p.dosage_form, p.product_type, 'Unknown'), p.pack_size,
+            COALESCE(p.market_status, 'Active'), f.route,
+            COALESCE(f.release_type, 'Standard'), f.coating
+        FROM drug_products p
+        LEFT JOIN LATERAL (
+            SELECT route, release_type, coating
+            FROM drug_formulations df
+            WHERE df.product_id = p.product_id
+            ORDER BY df.formulation_id
+            LIMIT 1
+        ) f ON TRUE
+        WHERE p.product_id = %s;
+        """,
+        (product_id,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return None
+
+    pid, bname, mfr, dform, pack_size, status, route, rel, coating = row
+    prod_ids = get_entity_identifiers(cur, "product", pid)
+    nrces_gen_id = prod_ids.get("NRCES_GENERIC_ID", [None])[0]
+    composition = get_product_composition(cur, pid, dform)
+    generic_profile = get_generic_clinical_profile(cur, nrces_gen_id, [c["ingredient_id"] for c in composition])
+    clinical_summary = build_clinical_summary(composition, generic_profile)
+
+    return {
+        "product_id": pid,
+        "brand_name": bname,
+        "manufacturer": mfr,
+        "dosage_form": dform,
+        "is_systemic": not is_topical_dosage_form(dform),
+        "pack_size": pack_size,
+        "market_status": status,
+        "route": route,
+        "release_type": rel,
+        "coating": coating,
+        "match_score": round(float(match_score), 2),
+        "identifiers": {
+            "snomed_in": prod_ids.get("SNOMED_IN", [None])[0],
+            "eka_id": prod_ids.get("EKA_ID", [None])[0],
+            "nrces_generic_id": nrces_gen_id,
+        },
+        "composition": composition,
+        "clinical_summary": clinical_summary,
+    }
+
+
+def find_brand_candidates(cur: psycopg.Cursor, query: str, limit: int = 12) -> list[dict]:
+    cur.execute(
+        """
+        WITH matches AS (
+            SELECT
+                p.product_id,
+                GREATEST(
+                    similarity(LOWER(p.brand_name::text), LOWER(%(q)s)),
+                    CASE
+                        WHEN LOWER(p.brand_name::text) = LOWER(%(q)s) THEN 1.00
+                        WHEN LOWER(p.brand_name::text) LIKE LOWER(%(prefix)s) THEN 0.92
+                        WHEN LOWER(p.brand_name::text) LIKE LOWER(%(like)s) THEN 0.85
+                        ELSE 0
+                    END
+                ) AS score
+            FROM drug_products p
+            WHERE LOWER(p.brand_name::text) %% LOWER(%(q)s)
+               OR LOWER(p.brand_name::text) LIKE LOWER(%(like)s)
+
+            UNION ALL
+
+            SELECT
+                s.entity_id AS product_id,
+                GREATEST(
+                    similarity(LOWER(s.synonym::text), LOWER(%(q)s)),
+                    CASE
+                        WHEN LOWER(s.synonym::text) = LOWER(%(q)s) THEN 0.98
+                        WHEN LOWER(s.synonym::text) LIKE LOWER(%(prefix)s) THEN 0.90
+                        WHEN LOWER(s.synonym::text) LIKE LOWER(%(like)s) THEN 0.84
+                        ELSE 0
+                    END
+                ) AS score
+            FROM drug_synonyms s
+            WHERE s.entity_type = 'product'
+              AND (LOWER(s.synonym::text) %% LOWER(%(q)s)
+                   OR LOWER(s.synonym::text) LIKE LOWER(%(like)s))
+        ),
+        ranked AS (
+            SELECT product_id, MAX(score) AS best_score
+            FROM matches
+            GROUP BY product_id
+        )
+        SELECT
+            p.product_id, p.brand_name::text, COALESCE(p.manufacturer, 'Unknown'),
+            COALESCE(p.dosage_form, p.product_type, 'Unknown'), r.best_score,
+            EXISTS (
+                SELECT 1 FROM product_ingredients pi
+                WHERE pi.product_id = p.product_id AND pi.is_active = TRUE
+            ) AS has_comp
+        FROM ranked r
+        JOIN drug_products p ON p.product_id = r.product_id
+        ORDER BY
+            has_comp DESC,
+            r.best_score DESC,
+            ABS(LENGTH(p.brand_name::text) - LENGTH(%(q)s)) ASC,
+            p.brand_name ASC
+        LIMIT %(limit)s;
+        """,
+        {"q": query, "prefix": f"{query}%", "like": f"%{query}%", "limit": limit},
+    )
+    return [
+        {
+            "product_id": r[0],
+            "brand_name": r[1],
+            "manufacturer": r[2],
+            "dosage_form": r[3],
+            "match_score": round(float(r[4]), 2),
+        }
+        for r in cur.fetchall()
+    ]
+
+
+def resolve_direct_ingredient(
+    cur: psycopg.Cursor, query: str, ingredient_id: str | None = None
+) -> dict | None:
+    """Fallback resolver when a clinician enters a raw molecule name instead of a brand.
+
+    With `ingredient_id` it loads exactly that molecule; without it the name is
+    matched fuzzily, which is only suitable for offering suggestions.
+    """
+    cur.execute(
+        """
+        SELECT
+            i.ingredient_id, i.generic_name::text, i.molecular_formula, i.molecular_weight,
+            COALESCE(
+                (
+                    SELECT di.identifier_value::text
+                    FROM drug_identifiers di
+                    WHERE di.entity_type = 'ingredient'
+                      AND di.entity_id = i.ingredient_id
+                      AND di.identifier_type = 'ATC'
+                    ORDER BY
+                        CASE WHEN LEFT(di.identifier_value::text, 1) IN ('D', 'S') OR LEFT(di.identifier_value::text, 3) = 'M02' THEN 1 ELSE 0 END,
+                        di.identifier_value
+                    LIMIT 1
+                ),
+                i.atc_code
+            ) AS primary_atc
+        FROM ingredients i
+        WHERE CASE
+            WHEN %s::text IS NOT NULL THEN i.ingredient_id = %s
+            ELSE LOWER(i.generic_name::text) = LOWER(%s)
+              OR similarity(LOWER(i.generic_name::text), LOWER(%s)) >= 0.72
+        END
+        ORDER BY
+            (LOWER(i.generic_name::text) = LOWER(%s)) DESC,
+            similarity(LOWER(i.generic_name::text), LOWER(%s)) DESC
+        LIMIT 1
+        """,
+        (ingredient_id, ingredient_id, query, query, query, query),
+    )
+    row = cur.fetchone()
+    if not row:
+        return None
+
+    ing_id, generic, mol_formula, mol_weight, atc_code = row
+    atc_class = None
+    if atc_code:
+        cur.execute("SELECT atc_name::text FROM who_atc_codes WHERE atc_code = LEFT(%s, 5)", (atc_code,))
+        res = cur.fetchone()
+        atc_class = res[0] if res else None
+
+    pk_map = get_pk_mechanisms_map(cur, [ing_id])
+    clin_map = get_ingredient_clinical_map(cur, [ing_id])
+    targets_map = get_molecular_targets_map(cur, [ing_id])
+    pks = pk_map.get(ing_id, [])
+
+    comp_item = {
+        "ingredient_id": ing_id,
+        "generic_name": generic,
+        "strength_value": None,
+        "strength_numeric": None,
+        "strength_unit": None,
+        "strength_display": "Generic Molecule",
+        "basis": None,
+        "molecular_formula": mol_formula,
+        "molecular_weight": fmt_num(mol_weight),
+        "atc_code": atc_code,
+        "atc_class": atc_class,
+        "is_nti": any(m["is_nti"] for m in pks),
+        "pk_mechanisms": pks,
+        "molecular_targets": targets_map.get(ing_id, []),
+        "clinical": clin_map.get(ing_id),
+    }
+    generic_profile = get_generic_clinical_profile(cur, None, [ing_id])
+    return {
+        "product_id": None,
+        "brand_name": f"{generic} (Generic Input)",
+        "manufacturer": "Generic Molecule",
+        "dosage_form": "Systemic (Assumed)",
+        "is_systemic": True,
+        "match_score": 1.0,
+        "composition": [comp_item],
+        "clinical_summary": build_clinical_summary([comp_item], generic_profile),
+    }
+
+
+_DOSE_TOKEN = re.compile(r"^\d+(?:\.\d+)?(?:mg|mcg|g|ml|iu|units?|%)?$")
+_FORM_TOKENS = frozenset({
+    "mg", "mcg", "g", "ml", "iu", "tab", "tabs", "tablet", "tablets", "cap", "caps",
+    "capsule", "capsules", "inj", "injection", "syr", "syrup", "susp", "suspension",
+})
+
+
+def _norm_name(text: str | None) -> str:
+    """Lowercase, with every run of punctuation/space as one space ("Zerodol-SP" = "zerodol sp")."""
+    return re.sub(r"[^a-z0-9.%]+", " ", (text or "").lower()).strip()
+
+
+def _strip_dose(text: str) -> str:
+    words = (text or "").lower().split()
+    while len(words) > 1 and (words[-1] in _FORM_TOKENS or _DOSE_TOKEN.match(words[-1])):
+        words.pop()
+    return " ".join(words)
+
+
+def resolve_generic_exact(cur: psycopg.Cursor, query: str) -> dict | None:
+    """Resolve a typed molecule name only when it IS that molecule (salt/synonym aware)."""
+    key = moiety_key(query)
+    if not key:
+        return None
+    typed = " ".join(query.lower().split())
+    cur.execute("SELECT ingredient_id, generic_name::text, atc_code IS NOT NULL FROM ingredients")
+    hits = [(iid, name, atc) for iid, name, atc in cur.fetchall() if moiety_key(name) == key]
+    if not hits:
+        return None
+    hits.sort(key=lambda h: (h[1].lower() != typed, h[1].lower() != key, not h[2], len(h[1]), h[0]))
+    return resolve_direct_ingredient(cur, hits[0][1], ingredient_id=hits[0][0])
+
+
+def resolve_typed_medicine(cur: psycopg.Cursor, raw_name: str) -> tuple[dict | None, dict]:
+    """Resolve free text to one product or molecule, or refuse and offer suggestions.
+
+    Only a name that is really the same name is accepted: the exact brand, the exact
+    molecule, or a brand that begins with the typed words. A look-alike is never
+    accepted on similarity alone: "sodium valproate" once resolved to Sodium nitrite
+    injection this way, and the prescription was then reported as LOW risk.
+    """
+    info: dict = {"match_type": None, "suggestions": [], "note": None}
+    typed = _norm_name(raw_name)
+    name_only = _strip_dose(raw_name)
+    has_dose = name_only != " ".join(raw_name.lower().split())
+    generic = resolve_generic_exact(cur, raw_name) or (resolve_generic_exact(cur, name_only) if has_dose else None)
+    if generic and not has_dose:
+        info["match_type"] = "generic"
+        return generic, info
+
+    candidates = find_brand_candidates(cur, raw_name, limit=25)
+    exact = [c for c in candidates if _norm_name(c["brand_name"]) == typed]
+    prefix = [c for c in candidates if _norm_name(c["brand_name"]).startswith(typed + " ")]
+    accepted = exact or prefix
+
+    details = []
+    for cand in accepted[:12]:
+        detail = get_product_detail(cur, cand["product_id"], cand["match_score"])
+        if detail and detail["composition"]:
+            details.append(detail)
+
+    def molecules(d: dict) -> frozenset[str]:
+        return frozenset(moiety_key(c["generic_name"]) for c in d["composition"])
+
+    if generic:
+        # "clarithromycin 500" means that molecule, never a combination kit containing it.
+        wanted = molecules(generic)
+        details = [d for d in details if molecules(d) == wanted]
+        if not details:
+            info["match_type"] = "generic"
+            return generic, info
+
+    if details:
+        chosen = details[0]
+        info["match_type"] = "exact_brand" if exact else "brand_prefix"
+        others = [d for d in details[1:] if molecules(d) != molecules(chosen)]
+        if others:
+            info["note"] = (
+                f"Several products match '{raw_name}' with DIFFERENT ingredients. Assumed "
+                f"{chosen['brand_name']} ({' + '.join(c['generic_name'] for c in chosen['composition'])}); "
+                f"another is {others[0]['brand_name']} "
+                f"({' + '.join(c['generic_name'] for c in others[0]['composition'])})."
+            )
+        return chosen, info
+
+    fuzzy = resolve_direct_ingredient(cur, name_only)
+    if fuzzy:
+        info["suggestions"].append(fuzzy["composition"][0]["generic_name"])
+    for cand in candidates:
+        if len(info["suggestions"]) >= 4:
+            break
+        if cand["brand_name"] not in info["suggestions"]:
+            info["suggestions"].append(cand["brand_name"])
+    return None, info
+
+
+def find_coverage_gaps(
+    cur: psycopg.Cursor,
+    unique_ingredients: dict[str, dict],
+    ruled_pairs: set[tuple[str, str]],
+    pctx: "PatientContext | None",
+) -> dict:
+    """Say what ARPA holds NO rule for.
+
+    The registries list known problems only; there is no record anywhere that says
+    "checked, safe together". So silence about a pair means "not known to ARPA",
+    and that has to be stated pair by pair, not per drug: simvastatin and
+    gemfibrozil each have rules, but not with each other.
+    """
+    ids = sorted(unique_ingredients, key=lambda i: unique_ingredients[i]["generic_name"].lower())
+    name = {i: unique_ingredients[i]["generic_name"] for i in ids}
+    pairs = [(a, b) for n, a in enumerate(ids) for b in ids[n + 1:]]
+    unruled = [(a, b) for a, b in pairs if ((a, b) if a < b else (b, a)) not in ruled_pairs]
+
+    def without_record(table: str) -> list[str]:
+        if not ids or not table_exists(cur, table):
+            return [name[i] for i in ids]
+        rows = fetch_registry_rows(
+            cur, f"SELECT DISTINCT ingredient_id FROM {table} WHERE ingredient_id = ANY(%s)", ids
+        )
+        have = {r[0] for r in rows}
+        return [name[i] for i in ids if i not in have]
+
+    pregnancy = ((pctx.pregnancy_status if pctx else None) or "").strip().lower()
+    return {
+        "pairs_total": len(pairs),
+        "pairs_with_rule": len(pairs) - len(unruled),
+        "pairs_without_rule": [{"drug_a": name[a], "drug_b": name[b]} for a, b in unruled],
+        "no_pregnancy_record": without_record("ingredient_pregnancy_risks") if pregnancy in ("pregnant", "unknown") else [],
+        "no_renal_record": without_record("ingredient_renal_thresholds") if pctx and pctx.egfr is not None else [],
+        "no_qt_serotonin_record": without_record("ingredient_qt_serotonin_registry"),
+    }
+
+
+def query_by_composition(cur: psycopg.Cursor, query: str, limit: int = 40) -> list[dict]:
+    base_select = """
+        SELECT
+            p.product_id, p.brand_name::text, COALESCE(p.manufacturer, 'Unknown'),
+            COALESCE(p.dosage_form, p.product_type, 'Unknown'), i.generic_name::text,
+            pi.strength_value, pi.strength_unit, pi.basis,
+            (SELECT COUNT(*) FROM product_ingredients pi2 WHERE pi2.product_id = p.product_id AND pi2.is_active = TRUE) AS ing_count,
+            (
+                SELECT STRING_AGG(
+                    i2.generic_name::text || ' ' ||
+                    TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM pi2.strength_value::text)) ||
+                    ' ' || pi2.strength_unit,
+                    ' + ' ORDER BY pi2.strength_value DESC, i2.generic_name
+                )
+                FROM product_ingredients pi2
+                JOIN ingredients i2 ON i2.ingredient_id = pi2.ingredient_id
+                WHERE pi2.product_id = p.product_id AND pi2.is_active = TRUE
+            ) AS full_composition
+        FROM ingredients i
+        JOIN product_ingredients pi ON pi.ingredient_id = i.ingredient_id
+        JOIN drug_products p ON p.product_id = pi.product_id
+        WHERE pi.is_active = TRUE
+    """
+    cur.execute(
+        base_select
+        + """
+          AND (
+              LOWER(i.generic_name::text) = LOWER(%(q)s)
+              OR UPPER(COALESCE(i.atc_code, '')) = UPPER(%(q)s)
+              OR EXISTS (
+                  SELECT 1 FROM drug_identifiers di
+                  WHERE di.entity_type = 'ingredient'
+                    AND di.entity_id = i.ingredient_id
+                    AND di.identifier_type = 'ATC'
+                    AND UPPER(di.identifier_value::text) = UPPER(%(q)s)
+              )
+          )
+        ORDER BY ing_count ASC, p.brand_name
+        LIMIT %(limit)s;
+        """,
+        {"q": query, "limit": limit},
+    )
+    rows = cur.fetchall()
+    if not rows:
+        cur.execute(
+            base_select
+            + """
+              AND (
+                  LOWER(i.generic_name::text) LIKE LOWER(%(like)s)
+                  OR similarity(LOWER(i.generic_name::text), LOWER(%(q)s)) >= 0.55
+              )
+            ORDER BY
+                similarity(LOWER(i.generic_name::text), LOWER(%(q)s)) DESC,
+                ing_count ASC,
+                p.brand_name
+            LIMIT %(limit)s;
+            """,
+            {"q": query, "like": f"%{query}%", "limit": limit},
+        )
+        rows = cur.fetchall()
+
+    return [
+        {
+            "product_id": pid,
+            "brand_name": bname,
+            "manufacturer": mfr,
+            "dosage_form": dform,
+            "matched_ingredient": generic,
+            "strength_display": f"{fmt_num(val)} {unit} {basis}".strip(),
+            "ingredient_count": int(ing_cnt),
+            "is_combination": int(ing_cnt) > 1,
+            "full_composition": full_comp,
+        }
+        for pid, bname, mfr, dform, generic, val, unit, basis, ing_cnt, full_comp in rows
+    ]
+
+
+def _matches_atc_prefixes(atc_code: str | None, prefixes: list[str], is_systemic: bool) -> bool:
+    if not atc_code:
+        return False
+    atc_u = atc_code.upper()
+    for p in prefixes:
+        pu = p.upper()
+        if not is_systemic and pu in ("M01A", "H02AB"):
+            continue
+        if atc_u.startswith(pu):
+            return True
+    return False
+
+
+def evaluate_nice_rules(cur: psycopg.Cursor, unique_ingredients: dict[str, dict]) -> list[dict]:
+    if not unique_ingredients or not table_exists(cur, "nice_review_rules"):
+        return []
+
+    cur.execute(
+        """
+        SELECT
+            rule_code, rule_name, category, severity, trigger_type,
+            trigger_config, clinical_rationale, recommended_action, ref_code
+        FROM nice_review_rules
+        ORDER BY rule_code
+        """
+    )
+    rules = cur.fetchall()
+    triggered: list[dict] = []
+    poly10_fired = False
+
+    for r in rules:
+        if r[0] == "NICE_POLY_10":
+            cfg = json.loads(r[5]) if isinstance(r[5], str) else (r[5] or {})
+            if len(unique_ingredients) >= int(cfg.get("min_active_ingredients", 10)):
+                poly10_fired = True
+
+    for rule_code, rule_name, category, severity, trigger_type, raw_cfg, rationale, action, ref_code in rules:
+        cfg = json.loads(raw_cfg) if isinstance(raw_cfg, str) else (raw_cfg or {})
+        matched_items: list[str] = []
+        details = ""
+        mitigated = False
+        mitigation_note = None
+        effective_severity = severity
+
+        if trigger_type == "DRUG_COUNT":
+            if rule_code == "NICE_POLY_05" and poly10_fired:
+                continue
+            threshold = int(cfg.get("min_active_ingredients", 5))
+            if len(unique_ingredients) >= threshold:
+                matched_items = [u["generic_name"] for u in unique_ingredients.values()]
+                details = (
+                    f"{len(unique_ingredients)} unique active ingredients detected across "
+                    f"prescribed medicines (threshold: {threshold}+)."
+                )
+
+        elif trigger_type == "DUPLICATE_SALT":
+            min_occ = int(cfg.get("min_occurrences", 2))
+            dups = [u for u in unique_ingredients.values() if u["occurrences"] >= min_occ]
+            if dups:
+                dup_parts = []
+                for u in dups:
+                    matched_items.append(u["generic_name"])
+                    totals = ", ".join(f"{fmt_num(v)} {unit}" for unit, v in u["strength_totals"].items())
+                    brand_list = ", ".join(u["brands"])
+                    dup_parts.append(
+                        f"{u['generic_name']} appears {u['occurrences']}x ({brand_list})"
+                        + (f" — combined unit load: {totals}" if totals else "")
+                    )
+                details = "; ".join(dup_parts)
+
+        elif trigger_type == "DUPLICATE_ATC4":
+            min_dist = int(cfg.get("min_distinct_ingredients", 2))
+            excludes = [p.upper() for p in cfg.get("exclude_prefixes", [])]
+            atc4_groups: dict[str, list[dict]] = {}
+            for u in unique_ingredients.values():
+                atc = u.get("primary_atc")
+                if not atc or len(atc) < 5:
+                    continue
+                if any(atc.upper().startswith(ex) for ex in excludes):
+                    continue
+                atc4_groups.setdefault(atc[:5].upper(), []).append(u)
+
+            overlaps = []
+            for atc4, members in atc4_groups.items():
+                if len(members) >= min_dist:
+                    cur.execute("SELECT atc_name::text FROM who_atc_codes WHERE atc_code = %s", (atc4,))
+                    cname_row = cur.fetchone()
+                    cname = cname_row[0] if cname_row else atc4
+                    names = [m["generic_name"] for m in members]
+                    matched_items.extend(names)
+                    overlaps.append(f"{atc4} ({cname}): {' + '.join(names)}")
+            if overlaps:
+                details = "; ".join(overlaps)
+
+        elif trigger_type == "ATC_COMBO":
+            all_groups = cfg.get("all_groups", [])
+            group_matches: list[list[dict]] = []
+            all_matched_ids: set[str] = set()
+            for grp in all_groups:
+                hits = [
+                    u for u in unique_ingredients.values()
+                    if _matches_atc_prefixes(u.get("primary_atc"), grp, u["is_systemic"])
+                ]
+                group_matches.append(hits)
+                for h in hits:
+                    all_matched_ids.add(h["ingredient_id"])
+
+            if group_matches and all(len(g) > 0 for g in group_matches) and len(all_matched_ids) >= len(all_groups):
+                matched_items = sorted({h["generic_name"] for g in group_matches for h in g})
+                group_desc = [
+                    " / ".join(sorted({f"{h['generic_name']} ({h['primary_atc']})" for h in g}))
+                    for g in group_matches
+                ]
+                details = "Combined regimen: " + " + ".join(group_desc)
+
+                mit_prefixes = cfg.get("mitigated_by_prefixes", [])
+                if mit_prefixes:
+                    mit_hits = [
+                        u["generic_name"]
+                        for u in unique_ingredients.values()
+                        if _matches_atc_prefixes(u.get("primary_atc"), mit_prefixes, u["is_systemic"])
+                    ]
+                    if mit_hits:
+                        mitigated = True
+                        mitigation_note = (
+                            f"Partial mitigation detected on prescription: {', '.join(sorted(set(mit_hits)))} "
+                            "(PPI gastroprotection)."
+                        )
+                        if effective_severity == "High":
+                            effective_severity = "Moderate"
+
+        elif trigger_type == "ATC_MULTI_COUNT":
+            prefixes = cfg.get("prefixes", [])
+            min_dist = int(cfg.get("min_distinct_ingredients", 2))
+            hits = [
+                u for u in unique_ingredients.values()
+                if _matches_atc_prefixes(u.get("primary_atc"), prefixes, u["is_systemic"])
+            ]
+            if len(hits) >= min_dist:
+                matched_items = [h["generic_name"] for h in hits]
+                hit_labels = [f"{h['generic_name']} ({h['primary_atc']})" for h in hits]
+                details = f"{len(hits)} cumulative agents detected: {', '.join(hit_labels)}."
+
+        elif trigger_type == "ATC_PREFIX":
+            prefixes = cfg.get("prefixes", [])
+            hits = [
+                u for u in unique_ingredients.values()
+                if _matches_atc_prefixes(u.get("primary_atc"), prefixes, u["is_systemic"])
+            ]
+            if hits:
+                matched_items = [h["generic_name"] for h in hits]
+                hit_labels = [f"{h['generic_name']} ({h['primary_atc']})" for h in hits]
+                details = "Present in regimen: " + ", ".join(hit_labels)
+
+        if matched_items:
+            triggered.append(
+                {
+                    "rule_code": rule_code,
+                    "rule_name": rule_name,
+                    "category": category,
+                    "severity": effective_severity,
+                    "base_severity": severity,
+                    "mitigated": mitigated,
+                    "mitigation_note": mitigation_note,
+                    "matched_ingredients": sorted(set(matched_items)),
+                    "details": details,
+                    "clinical_rationale": rationale,
+                    "recommended_action": action,
+                    "ref_code": ref_code,
+                }
+            )
+
+    triggered.sort(key=lambda x: (NICE_SEV_ORDER.get(x["severity"], 9), x["category"], x["rule_code"]))
+    return triggered
+
+
+def scan_nrces_interaction_mentions(
+    unique_ingredients: dict[str, dict],
+    structured_ddi_pairs: set[tuple[str, str]],
+) -> list[dict]:
+    """Detects when one drug's NRCeS interaction text mentions another prescribed salt."""
+    mentions: list[dict] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    items = list(unique_ingredients.values())
+
+    for src in items:
+        text = src.get("nrces_interactions_text") or ""
+        if not text:
+            continue
+        for other in items:
+            if src["ingredient_id"] == other["ingredient_id"]:
+                continue
+            other_name = other["generic_name"].strip()
+            if len(other_name) < 4:
+                continue
+            pair = (
+                (src["ingredient_id"], other["ingredient_id"])
+                if src["ingredient_id"] < other["ingredient_id"]
+                else (other["ingredient_id"], src["ingredient_id"])
+            )
+            if pair in structured_ddi_pairs or pair in seen_pairs:
+                continue
+            if re.search(rf"\b{re.escape(other_name)}\b", text, flags=re.IGNORECASE):
+                seen_pairs.add(pair)
+                mentions.append(
+                    {
+                        "source_ingredient": src["generic_name"],
+                        "mentioned_ingredient": other_name,
+                        "source_brands": src["brands"],
+                        "mentioned_brands": other["brands"],
+                        "excerpt": text[:450] + ("..." if len(text) > 450 else ""),
+                        "source": "NRCeS_CDCI",
+                    }
+                )
+    return mentions
+
+
+class PatientContext(BaseModel):
+    age: int | None = None
+    egfr: float | None = None
+    hepatic_status: str | None = None        # normal, abnormal, not_entered, unknown
+    pregnancy_status: str | None = None      # Pregnant, Not pregnant, Not applicable, Unknown
+    has_asthma_copd: bool | None = None
+    potassium_meq_l: float | None = None
+
+
+class SyncRequest(BaseModel):
+    query: str
+    limit: int = 25
+
+
+class ConfirmedItem(BaseModel):
+    name: str
+    kind: Literal["brand", "generic"]
+    product_id: str | None = None
+
+
+class PrescriptionAuditRequest(BaseModel):
+    medicines: list[str] = Field(..., min_length=1, description="List of Indian brand names or generic molecule names")
+    confirmed_items: list[ConfirmedItem] | None = Field(
+        None,
+        description="Items the doctor confirmed on the Scribe pad; matched by name, resolved by exact product_id",
+    )
+    live_sync: bool = Field(True, description="Automatically fetch unknown brands from Eka Care")
+    include_theoretical: bool = Field(
+        False,
+        description="Include Scheife 'Theoretical' mechanistic extrapolation DDIs",
+    )
+    patient_context: PatientContext | None = Field(
+        None,
+        description="Optional patient clinical context (age, eGFR, hepatic_status, pregnancy_status, has_asthma_copd, potassium_meq_l)",
+    )
+
+
+# Organ systems a patient's own condition makes immediately relevant.
+PATIENT_ORGAN_TRIGGERS = {
+    "NEPHROTOXICITY": "reduced kidney function (eGFR)",
+    "HEPATOTOXICITY": "abnormal liver function",
+    "REPRODUCTIVE": "pregnancy",
+    "PULMONARY": "asthma / COPD",
+    "CARDIOTOXICITY": "low potassium",
+}
+
+
+def split_organ_findings(
+    organ_map: dict[str, list[dict]], pctx: "PatientContext"
+) -> tuple[dict[str, list[dict]], dict[str, list[dict]]]:
+    """Separate organ findings that need action on THIS prescription from the rest.
+
+    Almost every systemic drug carries a moderate organ-toxicity entry, so showing
+    them all flags seven organ systems on a routine prescription and teaches the
+    prescriber to ignore the panel. Nothing is dropped: the remainder is returned
+    as a reference profile the UI keeps one tap away.
+
+    A finding is actionable when any of these holds:
+      - the drug's risk tier for that organ is HIGH_ESTABLISHED;
+      - the patient's own context makes that organ system relevant (low eGFR,
+        abnormal liver, pregnancy, asthma/COPD, low potassium);
+      - two or more drugs with a HIGH_ESTABLISHED tier stack on the same organ.
+
+    Several drugs each carrying a moderate entry is NOT by itself a reason: on a
+    routine prescription that is true of nearly every organ system, which is the
+    noise this split exists to remove. Where a finding is actionable for one of
+    the reasons above, the number of drugs affecting that organ is added as
+    context.
+    """
+    patient_organs: dict[str, str] = {}
+    if pctx.egfr is not None and pctx.egfr < 60:
+        patient_organs["NEPHROTOXICITY"] = f"patient eGFR {fmt_num(pctx.egfr)}"
+    if (pctx.hepatic_status or "").lower() == "abnormal":
+        patient_organs["HEPATOTOXICITY"] = "abnormal liver function"
+    if (pctx.pregnancy_status or "").lower() == "pregnant":
+        patient_organs["REPRODUCTIVE"] = "patient is pregnant"
+    if pctx.has_asthma_copd:
+        patient_organs["PULMONARY"] = "asthma / COPD"
+    if pctx.potassium_meq_l is not None and pctx.potassium_meq_l < 3.5:
+        patient_organs["CARDIOTOXICITY"] = f"potassium {fmt_num(pctx.potassium_meq_l)} mEq/L"
+
+    actionable: dict[str, list[dict]] = {}
+    reference: dict[str, list[dict]] = {}
+    for organ, rows in organ_map.items():
+        if not rows:
+            continue
+        n_drugs = len({r["ingredient_id"] for r in rows})
+        n_high = len({r["ingredient_id"] for r in rows if r["risk_tier"] == "HIGH_ESTABLISHED"})
+        stacked_high = n_high >= 2
+        for r in rows:
+            reasons: list[str] = []
+            if r["risk_tier"] == "HIGH_ESTABLISHED":
+                reasons.append("high established risk")
+            if organ in patient_organs:
+                reasons.append(patient_organs[organ])
+            if stacked_high:
+                reasons.append(f"{n_high} high-risk drugs affect this organ")
+            if reasons:
+                if n_drugs >= 2 and not stacked_high:
+                    reasons.append(f"{n_drugs} drugs in this prescription affect this organ")
+                actionable.setdefault(organ, []).append({**r, "why_flagged": reasons})
+            else:
+                reference.setdefault(organ, []).append(r)
+    return actionable, reference
+
+
+def evaluate_phase6_registries(
+    cur: psycopg.Cursor,
+    unique_ingredients: dict[str, dict],
+    patient_context: PatientContext | None,
+) -> tuple[dict, set[str]]:
+    ing_ids = list(unique_ingredients.keys())
+    cited_refs: set[str] = set()
+    pctx = patient_context or PatientContext()
+
+    organ_map: dict[str, list[dict]] = {org: [] for org in ALL_ORGAN_SYSTEMS}
+    renal_alerts: list[dict] = []
+    renal_unverified_drugs: list[dict] = []
+    pulmonary_alerts: list[dict] = []
+    pregnancy_alerts: list[dict] = []
+    qt_items: list[dict] = []
+    serotonin_items: list[dict] = []
+
+    if not ing_ids:
+        return {
+            "organ_toxicity_by_system": organ_map,
+            "organ_actionable_by_system": {},
+            "organ_reference_by_system": {},
+            "renal_alerts": [],
+            "renal_unverified_drugs": [],
+            "qt_assessment": {
+                "risk_tier": "NONE", "drug_count": 0, "known_count": 0,
+                "possible_count": 0, "conditional_count": 0, "items": [],
+                "guidance": "No QT-registry agents detected.",
+            },
+            "serotonin_assessment": {
+                "risk_tier": "NONE", "drug_count": 0, "has_maoi": False,
+                "items": [], "guidance": "No serotonergic registry agents detected.",
+            },
+            "pulmonary_alerts": [],
+            "pregnancy_alerts": [],
+        }, cited_refs
+
+    # 1. Structured 8-Organ Toxicity Profiles
+    if table_exists(cur, "ingredient_organ_toxicity"):
+        registry_rows = fetch_registry_rows(
+            cur,
+            """
+            SELECT
+                ingredient_id, organ_system, risk_tier, subtype, mechanism,
+                patient_modifiers, monitoring_guidance, evidence_source, ref_code
+            FROM ingredient_organ_toxicity
+            WHERE ingredient_id = ANY(%s)
+            """,
+            ing_ids,
+        )
+        for iid, organ, rtier, subtype, mech, mods, mon, esrc, rcode in registry_rows:
+            u = unique_ingredients[iid]
+            cited_refs.add(rcode)
+            entry = {
+                "ingredient_id": iid,
+                "generic_name": u["generic_name"],
+                "brands": sorted(set(u["brands"])),
+                "organ_system": organ,
+                "risk_tier": rtier,
+                "subtype": subtype,
+                "mechanism": mech,
+                "patient_modifiers": mods,
+                "monitoring_guidance": mon,
+                "evidence_source": esrc,
+                "ref_code": rcode,
+            }
+            organ_map.setdefault(organ, []).append(entry)
+
+            if organ == "PULMONARY":
+                sev = "High" if rtier == "HIGH_ESTABLISHED" else ("Moderate" if rtier == "MODERATE_ESTABLISHED" else "Advisory")
+                if pctx.has_asthma_copd and any(k in subtype.lower() for k in ("bronchospasm", "nerd", "respiratory depression")):
+                    sev = "Contraindicated" if "beta-2" in subtype.lower() else "High"
+                pulmonary_alerts.append({**entry, "severity": sev})
+
+        for org in organ_map:
+            organ_map[org].sort(key=lambda x: (ORGAN_RISK_ORDER.get(x["risk_tier"], 9), x["generic_name"]))
+
+    # 2. Renal eGFR Threshold Checker
+    if table_exists(cur, "ingredient_renal_thresholds"):
+        registry_rows = fetch_registry_rows(
+            cur,
+            """
+            SELECT
+                ingredient_id, egfr_max_ml_min, severity, action_type,
+                clinical_rationale, dosing_guidance, ref_code
+            FROM ingredient_renal_thresholds
+            WHERE ingredient_id = ANY(%s)
+            ORDER BY ingredient_id, egfr_max_ml_min ASC
+            """,
+            ing_ids,
+        )
+        rules_by_ing: dict[str, list[tuple]] = {}
+        for row in registry_rows:
+            rules_by_ing.setdefault(row[0], []).append(row)
+
+        for iid, rows in rules_by_ing.items():
+            u = unique_ingredients[iid]
+            if pctx.egfr is not None:
+                matched = [r for r in rows if float(pctx.egfr) <= float(r[1])]
+                if matched:
+                    _, egfr_max, sev, act, rat, guide, rcode = matched[0]
+                    cited_refs.add(rcode)
+                    renal_alerts.append(
+                        {
+                            "ingredient_id": iid,
+                            "generic_name": u["generic_name"],
+                            "brands": sorted(set(u["brands"])),
+                            "patient_egfr": float(pctx.egfr),
+                            "threshold_egfr": float(egfr_max),
+                            "severity": sev,
+                            "action_type": act,
+                            "clinical_rationale": rat,
+                            "dosing_guidance": guide,
+                            "ref_code": rcode,
+                        }
+                    )
+            else:
+                highest_cutoff = max(float(r[1]) for r in rows)
+                renal_unverified_drugs.append(
+                    {
+                        "ingredient_id": iid,
+                        "generic_name": u["generic_name"],
+                        "brands": sorted(set(u["brands"])),
+                        "requires_egfr_check_below": highest_cutoff,
+                        "note": (
+                            f"Patient eGFR not entered — {u['generic_name']} has renal dosing/avoidance "
+                            f"thresholds at eGFR <= {highest_cutoff:g} mL/min/1.73m^2."
+                        ),
+                    }
+                )
+        renal_alerts.sort(key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), x["generic_name"]))
+
+    # 3. Cumulative QT Prolongation & Serotonin Burden Checkers
+    if table_exists(cur, "ingredient_qt_serotonin_registry"):
+        registry_rows = fetch_registry_rows(
+            cur,
+            """
+            SELECT
+                ingredient_id, syndrome_type, risk_category, burden_weight,
+                mechanism, clinical_guidance, ref_code
+            FROM ingredient_qt_serotonin_registry
+            WHERE ingredient_id = ANY(%s)
+            ORDER BY burden_weight DESC, ingredient_id
+            """,
+            ing_ids,
+        )
+        for iid, syn_type, rcat, wt, mech, guide, rcode in registry_rows:
+            u = unique_ingredients[iid]
+            cited_refs.add(rcode)
+            item = {
+                "ingredient_id": iid,
+                "generic_name": u["generic_name"],
+                "brands": sorted(set(u["brands"])),
+                "risk_category": rcat,
+                "burden_weight": int(wt),
+                "mechanism": mech,
+                "clinical_guidance": guide,
+                "ref_code": rcode,
+            }
+            if syn_type == "QT_PROLONGATION":
+                qt_items.append(item)
+            elif syn_type == "SEROTONIN_BURDEN":
+                serotonin_items.append(item)
+
+    known_qt = [x for x in qt_items if x["risk_category"] == "KNOWN_HIGH"]
+    poss_qt = [x for x in qt_items if x["risk_category"] == "POSSIBLE_MODERATE"]
+    cond_qt = [x for x in qt_items if x["risk_category"] == "CONDITIONAL"]
+    hypokalemia = pctx.potassium_meq_l is not None and pctx.potassium_meq_l < 3.5
+
+    if len(known_qt) >= 2 or (len(known_qt) >= 1 and (len(poss_qt) >= 1 or len(cond_qt) >= 1 or hypokalemia)):
+        qt_tier = "HIGH"
+        qt_guidance = (
+            "Multiple QT-prolonging or electrolyte-depleting agents detected. Obtain baseline/follow-up ECG (QTc), "
+            "maintain K+ >4.0 mEq/L and Mg2+ >2.0 mg/dL, and substitute non-QT alternatives where feasible."
+        )
+    elif len(known_qt) == 1 or len(poss_qt) >= 2:
+        qt_tier = "MODERATE"
+        qt_guidance = (
+            "Established or multiple moderate QT-prolonging agents present. Verify baseline QTc, avoid adding further "
+            "QT drugs, and monitor electrolytes."
+        )
+    elif len(qt_items) >= 1:
+        qt_tier = "LOW_MONITOR"
+        qt_guidance = "Single moderate or conditional QT-registry agent present; monitor if electrolyte loss or cardiac disease exists."
+    else:
+        qt_tier = "NONE"
+        qt_guidance = "No agents from the structured QT registry identified in this regimen."
+
+    maoi_sero = [x for x in serotonin_items if x["risk_category"] == "KNOWN_HIGH"]
+    mod_sero = [x for x in serotonin_items if x["risk_category"] == "POSSIBLE_MODERATE"]
+    cond_sero = [x for x in serotonin_items if x["risk_category"] == "CONDITIONAL"]
+
+    if len(maoi_sero) >= 1 and len(serotonin_items) >= 2:
+        sero_tier = "CRITICAL"
+        sero_guidance = (
+            "MAOI / Linezolid combined with another serotonergic agent carries a critical risk of life-threatening "
+            "serotonin syndrome. Avoid combination or stop serotonergic agent with appropriate washout."
+        )
+    elif len(mod_sero) >= 2:
+        sero_tier = "HIGH"
+        sero_guidance = (
+            "Multiple moderate-to-high serotonergic agents combined (e.g., SSRI/SNRI + tramadol or dual antidepressants). "
+            "Substitute non-serotonergic alternative or closely monitor for clonus, hyperreflexia, agitation, and diaphoresis."
+        )
+    elif (len(mod_sero) == 1 and len(cond_sero) >= 1) or len(maoi_sero) == 1:
+        sero_tier = "MODERATE"
+        sero_guidance = (
+            "Cumulative serotonergic burden present. Counsel patient on early serotonin toxicity signs and avoid adding OTC dextromethorphan or tramadol."
+        )
+    elif len(serotonin_items) >= 1:
+        sero_tier = "LOW_MONITOR"
+        sero_guidance = "Single serotonergic agent present; screen before adding additional serotonergic medications."
+    else:
+        sero_tier = "NONE"
+        sero_guidance = "No agents from the structured serotonin burden registry identified."
+
+    # 4. Pregnancy & Reproductive Risk Checker
+    if table_exists(cur, "ingredient_pregnancy_risks"):
+        registry_rows = fetch_registry_rows(
+            cur,
+            """
+            SELECT
+                ingredient_id, risk_level, trimester_scope, fetal_risk_summary,
+                lactation_note, clinical_management, ref_code
+            FROM ingredient_pregnancy_risks
+            WHERE ingredient_id = ANY(%s)
+            """,
+            ing_ids,
+        )
+        preg_stat = (pctx.pregnancy_status or "Not applicable").strip().lower()
+        for iid, rlevel, trim, fsum, lact, mgmt, rcode in registry_rows:
+            u = unique_ingredients[iid]
+            if preg_stat == "pregnant":
+                cited_refs.add(rcode)
+                sev = (
+                    "Contraindicated" if rlevel == "CONTRAINDICATED_TERATOGEN"
+                    else ("Major" if rlevel == "AVOID_TRIMESTER_SPECIFIC" else "Moderate")
+                )
+                pregnancy_alerts.append(
+                    {
+                        "ingredient_id": iid,
+                        "generic_name": u["generic_name"],
+                        "brands": sorted(set(u["brands"])),
+                        "patient_pregnancy_status": pctx.pregnancy_status,
+                        "severity": sev,
+                        "risk_level": rlevel,
+                        "trimester_scope": trim,
+                        "fetal_risk_summary": fsum,
+                        "lactation_note": lact,
+                        "clinical_management": mgmt,
+                        "ref_code": rcode,
+                    }
+                )
+            elif preg_stat == "unknown" and rlevel in ("CONTRAINDICATED_TERATOGEN", "AVOID_TRIMESTER_SPECIFIC"):
+                cited_refs.add(rcode)
+                pregnancy_alerts.append(
+                    {
+                        "ingredient_id": iid,
+                        "generic_name": u["generic_name"],
+                        "brands": sorted(set(u["brands"])),
+                        "patient_pregnancy_status": "Unknown (Verify Pregnancy Status)",
+                        "severity": "Major",
+                        "risk_level": rlevel,
+                        "trimester_scope": trim,
+                        "fetal_risk_summary": fsum,
+                        "lactation_note": lact,
+                        "clinical_management": f"Pregnancy status is UNKNOWN — confirm non-pregnant status before prescribing. {mgmt}",
+                        "ref_code": rcode,
+                    }
+                )
+        pregnancy_alerts.sort(key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), x["generic_name"]))
+
+    organ_actionable, organ_reference = split_organ_findings(organ_map, pctx)
+
+    return {
+        "organ_toxicity_by_system": organ_map,
+        "organ_actionable_by_system": organ_actionable,
+        "organ_reference_by_system": organ_reference,
+        "renal_alerts": renal_alerts,
+        "renal_unverified_drugs": renal_unverified_drugs,
+        "qt_assessment": {
+            "risk_tier": qt_tier,
+            "drug_count": len(qt_items),
+            "known_count": len(known_qt),
+            "possible_count": len(poss_qt),
+            "conditional_count": len(cond_qt),
+            "items": qt_items,
+            "guidance": qt_guidance,
+        },
+        "serotonin_assessment": {
+            "risk_tier": sero_tier,
+            "drug_count": len(serotonin_items),
+            "has_maoi": len(maoi_sero) > 0,
+            "items": serotonin_items,
+            "guidance": sero_guidance,
+        },
+        "pulmonary_alerts": pulmonary_alerts,
+        "pregnancy_alerts": pregnancy_alerts,
+    }, cited_refs
+
+
+@app.get("/", include_in_schema=False)
+def serve_ui():
+    index_file = STATIC_DIR / "index.html"
+    if not index_file.exists():
+        raise HTTPException(status_code=404, detail="static/index.html not found")
+    return FileResponse(index_file)
+
+
+@app.get("/api/stats")
+def get_stats():
+    def safe_count(cur: psycopg.Cursor, tbl: str, where_sql: str = "") -> int:
+        if not table_exists(cur, tbl):
+            return 0
+        cur.execute(f"SELECT COUNT(*) FROM {tbl} {where_sql}")
+        res = cur.fetchone()
+        return int(res[0]) if res else 0
+
+    with psycopg.connect(DEFAULT_DB_URL) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM ingredients),
+                    (SELECT COUNT(*) FROM drug_products),
+                    (SELECT COUNT(*) FROM product_ingredients),
+                    (SELECT COUNT(*) FROM who_atc_codes),
+                    (SELECT COUNT(*) FROM drug_identifiers WHERE identifier_type = 'EKA_ID')
+                """
+            )
+            row = cur.fetchone() or (0, 0, 0, 0, 0)
+            return {
+                "master_ingredients": row[0],
+                "indian_brands": row[1],
+                "composition_links": row[2],
+                "who_atc_codes": row[3],
+                "eka_ids": row[4],
+                "clinical_profiles": safe_count(cur, "ingredient_clinical_metadata"),
+                "ddi_rules": safe_count(cur, "ddi_evidence_rules"),
+                "nice_rules": safe_count(cur, "nice_review_rules"),
+                "molecular_targets": safe_count(cur, "biological_targets", "WHERE is_human = TRUE"),
+                "target_actions": safe_count(cur, "ingredient_target_actions"),
+                "reactome_pathways": safe_count(cur, "biological_pathways"),
+                "organ_toxicity_rows": safe_count(cur, "ingredient_organ_toxicity"),
+                "renal_rules": safe_count(cur, "ingredient_renal_thresholds"),
+                "qt_serotonin_entries": safe_count(cur, "ingredient_qt_serotonin_registry"),
+                "pregnancy_rules": safe_count(cur, "ingredient_pregnancy_risks"),
+            }
+
+
+@app.get("/api/products/{product_id}")
+def get_single_product(product_id: str):
+    with psycopg.connect(DEFAULT_DB_URL) as conn:
+        with conn.cursor() as cur:
+            detail = get_product_detail(cur, product_id)
+    if not detail:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return detail
+
+@app.get("/api/predict-medicine")
+def predict_medicine_prefix(
+    q: str = Query(..., min_length=1, max_length=80),
+    limit: int = Query(25, ge=1, le=50),
+):
+    prefix = q.strip()
+    if not prefix:
+        return {"query": q, "predictions": []}
+
+    like_prefix = f"{prefix}%"
+    like_contains = f"%{prefix}%"
+
+    with psycopg.connect(DEFAULT_DB_URL) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    p.product_id,
+                    p.brand_name::text,
+                    COALESCE(p.manufacturer, 'Unknown') AS manufacturer,
+                    COALESCE(p.dosage_form, p.product_type, 'Unknown') AS dosage_form,
+                    COALESCE(
+                        STRING_AGG(
+                            DISTINCT TRIM(
+                                i.generic_name::text || ' ' ||
+                                COALESCE(
+                                    TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM pi.strength_value::text)) ||
+                                    CASE WHEN COALESCE(pi.strength_unit, '') <> '' THEN ' ' || pi.strength_unit ELSE '' END,
+                                    ''
+                                )
+                            ),
+                            ' + '
+                        ),
+                        ''
+                    ) AS full_composition,
+                    CASE
+                        WHEN LOWER(p.brand_name::text) = LOWER(%s) THEN 1
+                        WHEN p.brand_name::text ILIKE %s THEN 2
+                        WHEN EXISTS (
+                            SELECT 1 FROM product_ingredients pi2
+                            JOIN ingredients i2 ON i2.ingredient_id = pi2.ingredient_id
+                            WHERE pi2.product_id = p.product_id AND i2.generic_name::text ILIKE %s
+                        ) THEN 3
+                        ELSE 4
+                    END AS rank_tier
+                FROM drug_products p
+                LEFT JOIN product_ingredients pi ON pi.product_id = p.product_id AND pi.is_active = TRUE
+                LEFT JOIN ingredients i ON i.ingredient_id = pi.ingredient_id
+                WHERE p.brand_name::text ILIKE %s
+                   OR EXISTS (
+                        SELECT 1 FROM product_ingredients pi3
+                        JOIN ingredients i3 ON i3.ingredient_id = pi3.ingredient_id
+                        WHERE pi3.product_id = p.product_id AND i3.generic_name::text ILIKE %s
+                   )
+                GROUP BY p.product_id, p.brand_name, p.manufacturer, p.dosage_form, p.product_type
+                ORDER BY rank_tier ASC, LENGTH(p.brand_name::text) ASC, p.brand_name ASC
+                LIMIT %s
+                """,
+                (prefix, like_prefix, like_prefix, like_contains, like_contains, limit),
+            )
+            rows = cur.fetchall()
+
+    predictions = [
+        {
+            "product_id": r[0],
+            "brand_name": r[1],
+            "manufacturer": r[2],
+            "dosage_form": r[3],
+            "full_composition": r[4],
+        }
+        for r in rows
+    ]
+    return {"query": prefix, "predictions": predictions}
+
+@app.get("/api/search")
+def search_medicines(
+    q: str = Query(..., min_length=2, description="Medicine brand name, chemical salt, or WHO ATC code"),
+    mode: Literal["brand", "composition"] = Query("brand"),
+    live_sync: bool = Query(True, description="Automatically fetch from Eka Care if not found locally"),
+    force_sync: bool = Query(False, description="Force live Eka Care fetch before searching local DB"),
+    limit: int = Query(15, ge=1, le=100),
+):
+    query = q.strip()
+    if len(query) < 2:
+        raise HTTPException(status_code=400, detail="Query must be at least 2 characters.")
+
+    live_sync_triggered = False
+    live_sync_added = 0
+    live_sync_links = 0
+    live_sync_error = None
+
+    if force_sync:
+        live_sync_triggered = True
+        try:
+            live_sync_added, live_sync_links = sync_eka_search_to_db(query, limit=25, verbose=False)
+        except Exception as exc:
+         raise HTTPException(
+        status_code=502,
+        detail=f"AI clinical brief error: {type(exc).__name__}: {exc}",
+    )
+
+    def run_local():
+        with psycopg.connect(DEFAULT_DB_URL) as conn:
+            with conn.cursor() as cur:
+                if mode == "brand":
+                    candidates = find_brand_candidates(cur, query, limit=limit)
+                    if not candidates:
+                        return None, [], []
+                    top = candidates[0]
+                    primary = get_product_detail(cur, top["product_id"], top["match_score"])
+                    return primary, candidates[1:], []
+                comp_rows = query_by_composition(cur, query, limit=max(limit, 30))
+                return None, [], comp_rows
+
+    primary_brand, other_variants, comp_matches = run_local()
+
+    if not primary_brand and not comp_matches and live_sync and not force_sync:
+        live_sync_triggered = True
+        try:
+            live_sync_added, live_sync_links = sync_eka_search_to_db(query, limit=25, verbose=False)
+            if live_sync_added > 0 or live_sync_links > 0:
+                primary_brand, other_variants, comp_matches = run_local()
+        except Exception as exc:
+            live_sync_error = str(exc)
+
+    return {
+        "query": query,
+        "mode": mode,
+        "live_sync_triggered": live_sync_triggered,
+        "live_sync_added": live_sync_added,
+        "live_sync_links": live_sync_links,
+        "live_sync_error": live_sync_error,
+        "primary_brand": primary_brand,
+        "other_variants": other_variants,
+        "composition_matches": comp_matches,
+    }
+
+
+@app.post("/api/audit-prescription")
+def audit_prescription(body: PrescriptionAuditRequest):
+    cleaned_inputs = [m.strip() for m in body.medicines if m and len(m.strip()) >= 2]
+    if not cleaned_inputs:
+        raise HTTPException(status_code=400, detail="Provide at least one valid medicine name (2+ characters).")
+    if len(cleaned_inputs) > 30:
+        raise HTTPException(status_code=400, detail="Maximum 30 medicines per prescription audit.")
+
+    resolved_medicines: list[dict] = []
+    unresolved_medicines: list[str] = []
+    unresolved_suggestions: dict[str, list[str]] = {}
+    assumed_matches: list[dict] = []
+    sync_errors: list[dict] = []
+    unique_ingredients: dict[str, dict] = {}
+    synced_from_eka: list[str] = []
+
+    with psycopg.connect(DEFAULT_DB_URL) as conn:
+        with conn.cursor() as cur:
+            refs_map = get_scientific_references_map(cur)
+            checks_skipped = clinical_coverage(cur)
+
+            # 1. Resolve each prescribed medicine to brand + active composition
+            # Two different products can share a brand name, so keep every confirmed
+            # item per name and use them up in order instead of letting one overwrite.
+            confirmed_map: dict[str, list[ConfirmedItem]] = {}
+            for ci in body.confirmed_items or []:
+                if ci.name.strip():
+                    confirmed_map.setdefault(ci.name.strip().lower(), []).append(ci)
+            for raw_name in cleaned_inputs:
+                queue = confirmed_map.get(raw_name.lower())
+                if queue:
+                    # The doctor confirmed this exact item: use it, never re-guess.
+                    confirmed = queue.pop(0) if len(queue) > 1 else queue[0]
+                    if confirmed.kind == "brand" and confirmed.product_id:
+                        detail = get_product_detail(cur, confirmed.product_id, 1.0)
+                    else:
+                        detail = resolve_generic_exact(cur, raw_name)
+                    match = {"match_type": "confirmed", "suggestions": [], "note": None}
+                else:
+                    detail, match = resolve_typed_medicine(cur, raw_name)
+
+                    if not detail and body.live_sync:
+                        try:
+                            added_b, added_l = sync_eka_search_to_db(raw_name, limit=15, verbose=False)
+                            if added_b > 0 or added_l > 0:
+                                synced_from_eka.append(raw_name)
+                                detail, match = resolve_typed_medicine(cur, raw_name)
+                        except Exception as exc:
+                            # A swallowed failure here makes the medicine look simply
+                            # unknown, hiding that the lookup itself broke. Report it.
+                            logger.warning("Eka live sync failed for %r: %s", raw_name, exc, exc_info=True)
+                            sync_errors.append({
+                                "medicine": raw_name,
+                                "error": f"{type(exc).__name__}: {exc}"[:200],
+                            })
+
+                if not detail or not detail["composition"]:
+                    # A product with no ingredients on file cannot be checked either.
+                    unresolved_medicines.append(raw_name)
+                    if match["suggestions"]:
+                        unresolved_suggestions[raw_name] = match["suggestions"]
+                    continue
+                if match["note"]:
+                    assumed_matches.append({"input": raw_name, "note": match["note"]})
+
+                resolved_medicines.append(
+                    {
+                        "input_query": raw_name,
+                        "product_id": detail["product_id"],
+                        "brand_name": detail["brand_name"],
+                        "manufacturer": detail["manufacturer"],
+                        "dosage_form": detail["dosage_form"],
+                        "is_systemic": detail["is_systemic"],
+                        "match_score": detail["match_score"],
+                        "match_type": match["match_type"],
+                        "composition": [
+                            {
+                                "ingredient_id": c["ingredient_id"],
+                                "generic_name": c["generic_name"],
+                                "strength_display": c["strength_display"],
+                                "basis": c["basis"],
+                                "atc_code": c["atc_code"],
+                                "atc_class": c["atc_class"],
+                                "is_nti": c["is_nti"],
+                                "pk_mechanisms": c["pk_mechanisms"],
+                                "molecular_targets": c.get("molecular_targets", []),
+                            }
+                            for c in detail["composition"]
+                        ],
+                    }
+                )
+
+                gen_prof = detail.get("clinical_summary", {}).get("generic_profile") or {}
+                for c in detail["composition"]:
+                    iid = c["ingredient_id"]
+                    clin = c.get("clinical") or {}
+                    if iid not in unique_ingredients:
+                        unique_ingredients[iid] = {
+                            "ingredient_id": iid,
+                            "generic_name": c["generic_name"],
+                            "primary_atc": c["atc_code"],
+                            "atc_class": c["atc_class"],
+                            "is_systemic": detail["is_systemic"],
+                            "is_nti": c["is_nti"],
+                            "pk_mechanisms": c["pk_mechanisms"],
+                            "molecular_targets": c.get("molecular_targets", []),
+                            "occurrences": 0,
+                            "brands": [],
+                            "strength_totals": {},
+                            "nrces_contraindication": clin.get("contraindication") or gen_prof.get("contraindication"),
+                            "nrces_toxicity": clin.get("toxicity"),
+                            "nrces_interactions_text": clin.get("drug_interactions") or gen_prof.get("drug_interactions"),
+                            "nrces_indication": clin.get("indication") or gen_prof.get("indication"),
+                        }
+
+                    entry = unique_ingredients[iid]
+                    entry["occurrences"] += 1
+                    entry["brands"].append(detail["brand_name"])
+                    if detail["is_systemic"]:
+                        entry["is_systemic"] = True
+                    if c.get("strength_numeric") is not None and c.get("strength_unit"):
+                        unit = c["strength_unit"]
+                        prev = entry["strength_totals"].get(unit, Decimal("0"))
+                        entry["strength_totals"][unit] = prev + Decimal(str(c["strength_numeric"]))
+
+            ing_ids = list(unique_ingredients.keys())
+
+            # 2. Query Evidence-Graded DDIs (Phase 2: Scheife et al. 2015 + ICH M12)
+            ddi_alerts: list[dict] = []
+            suppressed_theoretical_count = 0
+            structured_ddi_pairs: set[tuple[str, str]] = set()
+
+            if len(ing_ids) >= 2 and table_exists(cur, "ddi_evidence_rules"):
+                stands_for: dict[str, list[str]] = {}
+                for iid, equivalents in get_moiety_equivalents(cur, ing_ids).items():
+                    for eq in equivalents:
+                        stands_for.setdefault(eq, []).append(iid)
+                rule_ids = sorted(stands_for)
+                cur.execute(
+                    """
+                    SELECT
+                        r.ddi_id, r.ingredient_a_id, r.ingredient_b_id, r.object_role, r.pathway_or_class,
+                        r.severity, r.evidence_grade, r.evidence_basis, r.actionability,
+                        r.expected_effect, r.clinical_management, r.ref_code
+                    FROM ddi_evidence_rules r
+                    WHERE r.ingredient_a_id = ANY(%s)
+                      AND r.ingredient_b_id = ANY(%s)
+                      AND r.ingredient_a_id <> r.ingredient_b_id
+                    """,
+                    (rule_ids, rule_ids),
+                )
+                ddi_rows = []
+                own_pairs: set[tuple[str, str]] = set()
+                for row in cur.fetchall():
+                    for id_a in stands_for[row[1]]:
+                        for id_b in stands_for[row[2]]:
+                            if id_a == id_b:
+                                continue
+                            own = (id_a, id_b) == (row[1], row[2])
+                            if own:
+                                own_pairs.add((min(id_a, id_b), max(id_a, id_b)))
+                            ddi_rows.append((own, (row[0], id_a, id_b, *row[3:])))
+                seen_rules: set[tuple] = set()
+                kept_rows = []
+                for own, row in ddi_rows:
+                    pair = (min(row[1], row[2]), max(row[1], row[2]))
+                    # A rule written for the exact salts prescribed beats one borrowed from a sibling salt.
+                    rule_key = (pair, row[4], row[5])
+                    if (not own and pair in own_pairs) or rule_key in seen_rules:
+                        continue
+                    seen_rules.add(rule_key)
+                    kept_rows.append(row)
+                for (
+                    ddi_id, id_a, id_b, obj_role, pathway_cls, severity,
+                    ev_grade, ev_basis, actionability, effect, mgmt, ref_code
+                ) in kept_rows:
+                    structured_ddi_pairs.add((id_a, id_b) if id_a < id_b else (id_b, id_a))
+                    if ev_grade == "Theoretical" and not body.include_theoretical:
+                        suppressed_theoretical_count += 1
+                        continue
+                    ing_a, ing_b = unique_ingredients[id_a], unique_ingredients[id_b]
+                    ddi_alerts.append(
+                        {
+                            "ddi_id": ddi_id,
+                            "drug_a": ing_a["generic_name"],
+                            "drug_b": ing_b["generic_name"],
+                            "drug_a_brands": sorted(set(ing_a["brands"])),
+                            "drug_b_brands": sorted(set(ing_b["brands"])),
+                            "object_role": obj_role,
+                            "pathway_or_class": pathway_cls,
+                            "severity": severity,
+                            "evidence_grade": ev_grade,
+                            "evidence_basis": ev_basis,
+                            "actionability": actionability,
+                            "expected_effect": effect,
+                            "clinical_management": mgmt,
+                            "ref_code": ref_code,
+                        }
+                    )
+                ddi_alerts.sort(
+                    key=lambda x: (
+                        SEVERITY_ORDER.get(x["severity"], 9),
+                        EVIDENCE_ORDER.get(x["evidence_grade"], 9),
+                        x["drug_a"],
+                    )
+                )
+
+            # 3. Evaluate NICE NG5, ChEMBL 37 Targets & Phase 6 Registries
+            nice_alerts = evaluate_nice_rules(cur, unique_ingredients)
+            shared_targets, shared_pathways = compute_shared_targets_and_pathways(unique_ingredients)
+            molecular_targets_by_ingredient = [
+                {
+                    "ingredient_id": u["ingredient_id"],
+                    "generic_name": u["generic_name"],
+                    "brands": sorted(set(u["brands"])),
+                    "targets": u.get("molecular_targets", []),
+                }
+                for u in sorted(unique_ingredients.values(), key=lambda x: x["generic_name"])
+                if u.get("molecular_targets")
+            ]
+            total_molecular_targets = sum(len(x["targets"]) for x in molecular_targets_by_ingredient)
+
+            phase6_registries, phase6_refs = evaluate_phase6_registries(cur, unique_ingredients, body.patient_context)
+
+            coverage = find_coverage_gaps(cur, unique_ingredients, structured_ddi_pairs, body.patient_context)
+
+            # 4. Supplemental NRCeS Safety Profiles & NTI Summary
+            nrces_interaction_mentions = scan_nrces_interaction_mentions(unique_ingredients, structured_ddi_pairs)
+            nrces_safety_profiles = [
+                {
+                    "ingredient_id": u["ingredient_id"],
+                    "generic_name": u["generic_name"],
+                    "brands": sorted(set(u["brands"])),
+                    "indication": u["nrces_indication"],
+                    "contraindication": u["nrces_contraindication"],
+                    "toxicity": u["nrces_toxicity"],
+                    "drug_interactions": u["nrces_interactions_text"],
+                }
+                for u in unique_ingredients.values()
+                if any((u["nrces_contraindication"], u["nrces_toxicity"], u["nrces_interactions_text"]))
+            ]
+            nti_drugs = [
+                {
+                    "ingredient_id": u["ingredient_id"],
+                    "generic_name": u["generic_name"],
+                    "brands": sorted(set(u["brands"])),
+                    "pathways": [
+                        f"{m['pathway_name']} {m['role']} ({m['potency_or_class']})"
+                        for m in u["pk_mechanisms"]
+                    ],
+                }
+                for u in unique_ingredients.values()
+                if u["is_nti"]
+            ]
+
+            # 5. Collect All Cited Scientific References
+            cited_codes: set[str] = (
+                {d["ref_code"] for d in ddi_alerts}
+                | {n["ref_code"] for n in nice_alerts}
+                | phase6_refs
+            )
+            for u in unique_ingredients.values():
+                for m in u["pk_mechanisms"]:
+                    if m.get("ref_code"):
+                        cited_codes.add(m["ref_code"])
+                for t in u.get("molecular_targets") or []:
+                    if t.get("ref_code"):
+                        cited_codes.add(t["ref_code"])
+            references_cited = [refs_map[c] for c in sorted(cited_codes) if c in refs_map]
+
+    # 6. Compute Overall Risk Tier
+    contra_cnt = sum(1 for d in ddi_alerts if d["severity"] == "Contraindicated")
+    major_cnt = sum(1 for d in ddi_alerts if d["severity"] == "Major")
+    moderate_ddi_cnt = sum(1 for d in ddi_alerts if d["severity"] == "Moderate")
+    nice_high_cnt = sum(1 for n in nice_alerts if n["severity"] == "High")
+    nice_mod_cnt = sum(1 for n in nice_alerts if n["severity"] == "Moderate")
+
+    renal_contra = sum(1 for r in phase6_registries["renal_alerts"] if r["severity"] == "Contraindicated")
+    renal_major = sum(1 for r in phase6_registries["renal_alerts"] if r["severity"] == "Major")
+    preg_contra = sum(1 for p in phase6_registries["pregnancy_alerts"] if p["severity"] == "Contraindicated")
+    preg_major = sum(1 for p in phase6_registries["pregnancy_alerts"] if p["severity"] == "Major")
+    pulm_contra = sum(1 for p in phase6_registries["pulmonary_alerts"] if p["severity"] == "Contraindicated")
+    qt_tier = phase6_registries["qt_assessment"]["risk_tier"]
+    sero_tier = phase6_registries["serotonin_assessment"]["risk_tier"]
+    flagged_organ_systems = sum(1 for rows in phase6_registries["organ_actionable_by_system"].values() if rows)
+    organ_reference_systems = sum(1 for rows in phase6_registries["organ_reference_by_system"].values() if rows)
+
+    if contra_cnt > 0 or renal_contra > 0 or preg_contra > 0 or pulm_contra > 0 or sero_tier == "CRITICAL":
+        overall_risk = "CRITICAL"
+    elif major_cnt > 0 or nice_high_cnt > 0 or renal_major > 0 or preg_major > 0 or qt_tier == "HIGH" or sero_tier == "HIGH":
+        overall_risk = "HIGH"
+    elif (
+        moderate_ddi_cnt > 0
+        or nice_mod_cnt > 0
+        or qt_tier == "MODERATE"
+        or sero_tier == "MODERATE"
+        or phase6_registries["renal_alerts"]
+        or phase6_registries["pregnancy_alerts"]
+    ):
+        overall_risk = "MODERATE"
+    else:
+        # Not "LOW": ARPA's tables list known dangers only, so nothing firing means
+        # no rule matched. It is not evidence that the combination is safe.
+        overall_risk = "NO_RULE_MATCHED"
+
+    if not unique_ingredients:
+        # Nothing could be resolved, so nothing was checked. Reporting "LOW" here
+        # reads as "this prescription is safe", which is the opposite of the truth.
+        overall_risk = "NOT_ASSESSED"
+
+    active_ingredient_inventory = [
+        {
+            "ingredient_id": u["ingredient_id"],
+            "generic_name": u["generic_name"],
+            "primary_atc": u["primary_atc"],
+            "atc_class": u["atc_class"],
+            "occurrences": u["occurrences"],
+            "is_duplicate": u["occurrences"] >= 2,
+            "brands": u["brands"],
+            "combined_unit_strength": ", ".join(
+                f"{fmt_num(v)} {unit}" for unit, v in u["strength_totals"].items()
+            ) or "—",
+            "is_nti": u["is_nti"],
+            "pk_mechanisms": u["pk_mechanisms"],
+            "molecular_targets": u.get("molecular_targets", []),
+        }
+        for u in sorted(
+            unique_ingredients.values(),
+            key=lambda x: (-int(x["occurrences"] >= 2), -int(x["is_nti"]), x["generic_name"]),
+        )
+    ]
+
+    return {
+        "overall_risk": overall_risk,
+        "summary": {
+            "submitted_count": len(cleaned_inputs),
+            "resolved_brands": len(resolved_medicines),
+            "unresolved_count": len(unresolved_medicines),
+            "ddi_pairs_total": coverage["pairs_total"],
+            "ddi_pairs_without_rule": len(coverage["pairs_without_rule"]),
+            "checks_skipped_count": len(checks_skipped),
+            "sync_error_count": len(sync_errors),
+            "unique_active_ingredients": len(unique_ingredients),
+            "contraindicated_ddis": contra_cnt,
+            "major_ddis": major_cnt,
+            "moderate_ddis": moderate_ddi_cnt,
+            "suppressed_theoretical_ddis": suppressed_theoretical_count,
+            "nice_high_alerts": nice_high_cnt,
+            "nice_moderate_alerts": nice_mod_cnt,
+            "nice_total_alerts": len(nice_alerts),
+            "nti_drug_count": len(nti_drugs),
+            "nrces_cross_mentions": len(nrces_interaction_mentions),
+            "molecular_targets_count": total_molecular_targets,
+            "shared_target_overlaps": len(shared_targets),
+            "shared_reactome_pathways": len(shared_pathways),
+            "renal_alerts": len(phase6_registries["renal_alerts"]),
+            "qt_risk_tier": qt_tier,
+            "serotonin_risk_tier": sero_tier,
+            "pulmonary_alerts": len(phase6_registries["pulmonary_alerts"]),
+            "pregnancy_alerts": len(phase6_registries["pregnancy_alerts"]),
+            "organ_systems_flagged": flagged_organ_systems,
+            "organ_systems_reference_only": organ_reference_systems,
+        },
+        "checks_skipped": checks_skipped,
+        "coverage": coverage,
+        "assumed_matches": assumed_matches,
+        "synced_from_eka": synced_from_eka,
+        "sync_errors": sync_errors,
+        "resolved_medicines": resolved_medicines,
+        "unresolved_medicines": unresolved_medicines,
+        "unresolved_suggestions": unresolved_suggestions,
+        "active_ingredient_inventory": active_ingredient_inventory,
+        "nti_drugs": nti_drugs,
+        "ddi_alerts": ddi_alerts,
+        "nice_alerts": nice_alerts,
+        "molecular_targets_by_ingredient": molecular_targets_by_ingredient,
+        "shared_targets": shared_targets,
+        "shared_pathways": shared_pathways,
+        "phase6_registries": phase6_registries,
+        "nrces_interaction_mentions": nrces_interaction_mentions,
+        "nrces_safety_profiles": nrces_safety_profiles,
+        "references_cited": references_cited,
+    }
+
+
+@app.get("/api/products/{product_id}/substitutes")
+def get_substitutes(product_id: str, limit: int = Query(25, ge=1, le=100)):
+    with psycopg.connect(DEFAULT_DB_URL) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT brand_name::text, COALESCE(dosage_form, product_type, 'Unknown') FROM drug_products WHERE product_id = %s",
+                (product_id,),
+            )
+            target = cur.fetchone()
+            if not target:
+                raise HTTPException(status_code=404, detail="Product not found")
+
+            cur.execute(
+                """
+                WITH sigs AS (
+                    SELECT
+                        pi.product_id,
+                        ARRAY_AGG(
+                            pi.ingredient_id || ':' ||
+                            TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM pi.strength_value::text)) || ':' ||
+                            LOWER(pi.strength_unit)
+                            ORDER BY pi.ingredient_id, pi.strength_value
+                        ) AS comp_sig
+                    FROM product_ingredients pi
+                    WHERE pi.is_active = TRUE
+                    GROUP BY pi.product_id
+                ),
+                target_sig AS (
+                    SELECT comp_sig FROM sigs WHERE product_id = %s
+                )
+                SELECT
+                    p.product_id, p.brand_name::text, COALESCE(p.manufacturer, 'Unknown'),
+                    COALESCE(p.dosage_form, p.product_type, 'Unknown'), p.pack_size
+                FROM sigs s
+                JOIN target_sig t ON s.comp_sig = t.comp_sig
+                JOIN drug_products p ON p.product_id = s.product_id
+                WHERE p.product_id <> %s
+                ORDER BY p.brand_name
+                LIMIT %s;
+                """,
+                (product_id, product_id, limit),
+            )
+            subs = [
+                {
+                    "product_id": r[0],
+                    "brand_name": r[1],
+                    "manufacturer": r[2],
+                    "dosage_form": r[3],
+                    "pack_size": r[4],
+                }
+                for r in cur.fetchall()
+            ]
+    return {
+        "product_id": product_id,
+        "brand_name": target[0],
+        "dosage_form": target[1],
+        "substitute_count": len(subs),
+        "substitutes": subs,
+    }
+
+
+class AiSummaryRequest(BaseModel):
+    category: Literal["ddi", "adr", "organ", "enzyme", "pk", "param"]
+    audit_payload: dict = Field(default_factory=dict)
+
+
+class ClinicalBriefSchema(BaseModel):
+    severity: str
+    why: str
+    suggested_step: str
+    monitoring_plan: str
+    evidence_source: str
+
+
+AI_BRIEF_BUDGET = 5500  # characters of audit JSON the model is given
+
+
+def trim_audit_payload(payload: dict, budget: int = AI_BRIEF_BUDGET) -> tuple[str, int]:
+    """Shrink the audit payload to fit the model's budget WITHOUT cutting the JSON.
+
+    Slicing the serialised JSON at a byte count (the previous behaviour) hands the
+    model a truncated, invalid document: alerts disappear with no trace and the
+    model can then report that nothing was triggered. Here whole list items are
+    dropped from the longest list instead, and the number dropped is returned so
+    the caller — and the model — can say the brief is partial.
+    """
+    def dump(obj: dict) -> str:
+        return json.dumps(obj, default=str)
+
+    text = dump(payload)
+    if len(text) <= budget:
+        return text, 0
+
+    trimmed = json.loads(dump(payload))  # deep copy via the same serialisation
+    omitted = 0
+    while len(text) > budget:
+        lists = [(k, v) for k, v in trimmed.items() if isinstance(v, list) and v]
+        if not lists:
+            break
+        key, longest = max(lists, key=lambda kv: len(kv[1]))
+        longest.pop()
+        omitted += 1
+        trimmed[key] = longest
+        text = dump(trimmed)
+
+    if len(text) > budget:  # nothing left to drop: a single huge field
+        trimmed = {k: v for k, v in trimmed.items() if not isinstance(v, (dict, list))}
+        text = dump(trimmed)
+    return text, omitted
+
+
+@app.post("/api/ai-clinical-brief")
+def generate_ai_clinical_brief(body: AiSummaryRequest):
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY not set in environment (.env)",
+        )
+
+    compact_payload, omitted_items = trim_audit_payload(body.audit_payload)
+    partial_note = (
+        f"- IMPORTANT: {omitted_items} further item(s) were omitted to fit this request. "
+        f"The data below is INCOMPLETE: never state or imply that no alerts were triggered, "
+        f"and say the summary covers only part of the findings.\n"
+        if omitted_items
+        else ""
+    )
+    prompt = f"""
+You are a clinical pharmacology assistant for ARPA.
+Summarize ONLY the provided audit JSON for category "{body.category}".
+Strict safety rules:
+- Ground every statement strictly in audit_payload; never invent drug interactions, lab values, doses, or claims not in the JSON.
+- Only state that no alerts were triggered when every list in the JSON is empty AND no items were omitted.
+- ARPA stores known risks only. An empty list, or overall_risk "NO_RULE_MATCHED", means no rule matched. Never call the combination safe, low-risk or interaction-free.
+{partial_note}- Keep `why`, `suggested_step`, and `monitoring_plan` concise (1 crisp sentence each, ~120 chars max) for a clinician.
+- Preserve `evidence_source` accurately based on the provided data/guidelines.
+
+Audit JSON:
+{compact_payload}
+"""
+
+    try:
+        client = genai.Client(api_key=api_key)
+        model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+        resp = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=ClinicalBriefSchema,
+                temperature=0.1,
+            ),
+        )
+        parsed = json.loads(resp.text or "{}")
+        if isinstance(parsed, list):
+            parsed = parsed[0] if (parsed and isinstance(parsed[0], dict)) else {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+
+        return {
+            "omitted_items": omitted_items,
+            "partial": omitted_items > 0,
+            "severity": str(parsed.get("severity") or "Review").strip(),
+            "why": str(parsed.get("why") or "").strip(),
+            "suggested_step": str(parsed.get("suggested_step") or "").strip(),
+            "monitoring_plan": str(parsed.get("monitoring_plan") or "").strip(),
+            "evidence_source": str(
+                parsed.get("evidence_source")
+                or "ARPA_Pro PostgreSQL + Grounded AI Brief"
+            ).strip(),
+        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"AI clinical brief error: {type(exc).__name__}: {exc}",
+        )
+
+
+# ARPA Scribe: stylus prescription pad (Android tablet demo)
+from scribe_api import router as scribe_router  # noqa: E402
+
+app.include_router(scribe_router)

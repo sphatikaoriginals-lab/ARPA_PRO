@@ -1,0 +1,23 @@
+# secrets
+.env
+.enyv
+
+# environment
+.venv/
+__pycache__/
+*.pyc
+
+# large source data and generated output
+data_sources/
+backups/
+logs/
+*.db
+*.dump
+*.sql.gz
+
+# editor / OS
+.DS_Store
+.vscode/
+
+# dated copies
+*.bak-*

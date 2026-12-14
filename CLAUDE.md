@@ -1,0 +1,83 @@
+# ARPA_Pro — project guide for Claude
+
+## What this is
+A stylus prescription pad for Indian doctors (Android tablet for now). The doctor handwrites
+medicines; ARPA resolves each to its active ingredients and instantly shows DDIs, ADRs, organ
+toxicity, enzyme/transporter (PK) effects, protein targets/pathways (PD), QT and serotonin burden,
+and patient-specific alerts (eGFR, liver, pregnancy, asthma/COPD, potassium).
+It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide an incomplete check.
+
+## Stack
+- FastAPI app in `app.py` (~2,100 lines). Run: `uvicorn app:app --host 0.0.0.0 --port 8000`
+- PostgreSQL 17 via Homebrew, database `arpa_pro` (`ARPA_DATABASE_URL` in `.env`). psycopg 3.
+- Python venv in `.venv` (Python 3.15).
+- Gemini (`GEMINI_API_KEY`) for handwriting reading and the AI clinical brief.
+- Eka Care API for live brand lookup (`importers/eka_client.py`).
+- `database/arpa.db` is an old SQLite file and is NOT used.
+
+## Scripts (run from the project folder)
+- `bash scripts/fix_safety_tables.sh`: backup DB, apply all schema files, load Phase 6 safety data, smoke-test.
+- `bash scripts/export_snapshot.sh`: plain-SQL copy of the DB (backups/arpa_pro_snapshot.sql.gz) for testing elsewhere.
+- `bash scripts/restart_server.sh`: stop whatever is on the port, then start fresh.
+- `bash scripts/start_scribe.sh`: start the server and print the tablet URL.
+- `.venv/bin/python scripts/test_clinical_rules.py`: 46 clinical regression checks. Run after ANY change to
+  app.py, salt_forms.py or the registries.
+
+## Key files
+- `app.py`: all API routes and clinical logic. Main route: `POST /api/audit-prescription`.
+- `salt_forms.py`: merges a base molecule and its salt (Levothyroxine + Levothyroxine sodium) into one
+  active moiety; never merges two different molecules. Applied in `get_product_composition`.
+- `scribe_api.py`: stylus pad API. `POST /api/scribe/recognize` (PNG of one line -> Gemini readings
+  -> DB candidates), `POST /api/scribe/match` (typed text), `GET /scribe` (UI).
+- `static/scribe.html`: Android tablet UI (pen input, confirm chips, patient panel, results tabs).
+- `static/index.html`: older desktop UI.
+- `database/*.sql`: schema. `create_database.py` applies all six files in order.
+- `importers/`: data loaders (NRCeS CDCI, WHO ATC/DDD, ChEMBL, Scheife DDI, ICH M12, NICE NG5, Phase 6 registries).
+
+## Safety rules for any change
+- Every medicine must be confirmed by the doctor before analysis. `confirmed_items` in the audit
+  request carries the exact `product_id`; never fuzzy re-match a confirmed item.
+- Never report "LOW" risk. The tables list known dangers only, so when nothing fires the tier is
+  `NO_RULE_MATCHED` and `coverage` names every drug pair that has no rule.
+- Never accept a medicine on similarity alone (`resolve_typed_medicine`): look-alikes are returned as
+  `unresolved_suggestions`, not analysed.
+- Read registries through `fetch_registry_rows` so a rule stored on one salt reaches the other salts.
+- If any medicine is unresolved or any check could not run, say so loudly in the response and UI.
+- Never swallow exceptions silently in clinical paths. Log them and surface them.
+- Escape all DB/API text before putting it into HTML (`esc()` in scribe.html).
+- Keep `app.py.bak-2026-12-14` until the scribe changes are verified.
+
+## Known open issues (fix in this order)
+1. Phase 6 tables were missing in the DB (QT/serotonin, renal, pregnancy), so those checks silently
+   skipped. `database/05_...sql` was rewritten on 2026-12-14 to match app.py and the seeder (old file in
+   `database/archive/`). Run `scripts/fix_safety_tables.sh` and confirm the smoke test passes.
+   Still open: `table_exists` makes a missing table skip silently; it should raise a visible warning.
+   FIXED 2026-12-14, verified against a copy of the real DB: salt/base duplicates (salt_forms.py),
+   scribe recall for misread names (confusion variants + near-miss fallback + strength ranking),
+   and alert fatigue (organ findings split into organ_actionable_by_system / organ_reference_by_system;
+   a routine 5-drug Rx went from 7 flagged organ systems to 1).
+2. Scribe pad not yet tested end-to-end against the real DB, Gemini, and a stylus.
+3. FIXED: AI brief now drops whole list items (never cuts the JSON) and returns `omitted_items`/`partial`;
+   the prompt forbids "no alerts" when anything was omitted.
+4. FIXED: `live_sync` failures are logged and returned as `sync_errors`; an audit where nothing resolved
+   reports `overall_risk: "NOT_ASSESSED"`. The audit also returns `checks_skipped`,
+   listing any clinical table that is missing or empty, so a silently-skipped check is visible.
+5. No auth on any endpoint; demo on a private Wi-Fi only.
+6. FIXED (data): 3,481 of 4,840 ingredients now carry an ATC code; ATC-triggered NICE rules work.
+7. requirements.txt exists (pinned). No git yet (`.gitignore` exists). Only test: scripts/smoke_test_safety.py.
+8. Pediatrics needs a weight (kg) field; the engine does not use weight yet.
+9. Source-data error: 'Cefoprox CV 200' and similar cefpodoxime products also list Cefuroxime as an
+   ingredient. Not fixable by rule; needs a data correction or an NRCeS report.
+10. OPEN, clinical data: many well-known interactions have no rule (e.g. allopurinol+azathioprine,
+   verapamil+metoprolol, simvastatin+gemfibrozil, valproate+meropenem). On 2026-12-14, 33 of 55 textbook
+   pairs had no DDI rule. They are now shown as NO_RULE_MATCHED, not LOW, but the rules still need adding
+   from a cited source and a clinician's review.
+
+## UI
+`static/index.html` is THE user interface and its layout must stay as it is — change it only where a
+clinical-safety message has to reach the prescriber, in the existing `alert-strip` / `warn-strip` style.
+`static/scribe.html` (at /scribe) is the separate stylus-pad prototype.
+
+## Conventions
+- Talk to the user in Hinglish, plain words.
+- Before editing `app.py`, make a dated backup or use git once it is set up.

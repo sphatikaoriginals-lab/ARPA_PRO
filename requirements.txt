@@ -1,0 +1,9 @@
+# ARPA_Pro runtime dependencies (pinned to the versions in the working Mac venv, 2026-12-14)
+fastapi==0.165.0
+starlette==1.10.0
+pydantic==2.14.3
+uvicorn[standard]==0.54.0
+psycopg[binary]==3.3.9
+python-dotenv==1.2.4
+google-genai==3.9.0
+requests==2.34.2
