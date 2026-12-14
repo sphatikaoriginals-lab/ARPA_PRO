@@ -1,0 +1,29 @@
+# TLS, automatically. Caddy obtains and renews Let's Encrypt certificates and
+# redirects HTTP to HTTPS with no further configuration.
+#
+# Replace the domain, then: docker compose up -d
+
+{$ARPA_DOMAIN:localhost} {
+	encode gzip
+
+	# A clinical tool should not be framed by another site, and its pages
+	# should not be sniffed into a different content type.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Cap request bodies at the proxy as well as in the app: scribe images are
+	# limited to 1.5 MB in scribe_api.py, this stops the rest at the door.
+	request_body {
+		max_size 4MB
+	}
+
+	reverse_proxy app:8000 {
+		health_uri /health
+		health_interval 30s
+	}
+}

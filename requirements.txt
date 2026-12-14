@@ -7,3 +7,5 @@ psycopg[binary]==3.3.9
 python-dotenv==1.2.4
 google-genai==3.9.0
 requests==2.34.2
+psycopg-pool==3.3.0
+argon2-cffi==25.1.0

@@ -196,4 +196,16 @@ check("an oversized payload stays valid JSON", isinstance(_json.loads(text), dic
 check("dropped alerts are counted, not lost silently", omitted == 40 - len(_json.loads(text)["ddi_alerts"]))
 
 print(f"\n  {results['pass']} passed, {results['fail']} failed, {results['skip']} skipped")
-sys.exit(1 if results["fail"] else 0)
+
+# A SKIP means the drug was not in the database, so the clinical expectation was
+# never actually checked. A broken data load therefore used to produce a wall of
+# green-looking skips and a zero exit code. Skips are failures here: if a case
+# cannot run, the suite has not verified what it claims to verify.
+if results["skip"]:
+    print(
+        f"\n  {results['skip']} case(s) could not run because their drugs are missing "
+        f"from the database. The clinical expectations in those cases were NOT checked.\n"
+        f"  Load the data (bash scripts/fix_safety_tables.sh) and run this again.",
+        file=sys.stderr,
+    )
+sys.exit(1 if (results["fail"] or results["skip"]) else 0)

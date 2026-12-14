@@ -2,31 +2,60 @@ import json
 import logging
 import os
 import re
+import time
+from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from contextlib import asynccontextmanager
 from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import psycopg
+from psycopg.types.json import Json
 from google import genai
 from google.genai import types
 
 from importers.eka_client import sync_eka_search_to_db
 from salt_forms import merge_salt_duplicates, moiety_key
 
+import config
+import ruleset
+from auth import current_user, router as auth_router
+from db import close_pool, get_conn, healthy, open_pool
+from logging_setup import configure_logging
+
 load_dotenv()
 
+configure_logging()
 logger = logging.getLogger("arpa")
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
-DEFAULT_DB_URL = os.getenv("ARPA_DATABASE_URL", "dbname=arpa_pro")
+# Kept as a module-level name because scripts and importers read it. The value
+# now comes from config, which refuses to fall back to a local database when
+# ARPA_ENV=production.
+DEFAULT_DB_URL = config.DATABASE_URL
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Refuse to start a misconfigured production service (auth switched off,
+    # development session secret, wildcard CORS...). Better a failed deploy
+    # than a clinical API open to the internet.
+    config.enforce()
+    open_pool()
+    try:
+        yield
+    finally:
+        close_pool()
+
 
 app = FastAPI(
+    lifespan=lifespan,
     title="ARPA_Pro Drug Intelligence & Clinical Audit API",
     description=(
         "Indian medicine brand-to-composition lookup, NRCeS clinical safety, "
@@ -37,8 +66,34 @@ app = FastAPI(
     version="2.2.0",
 )
 
+# The API authenticates by cookie, so a wildcard origin would hand it to any
+# site the prescriber happens to visit. config.enforce() rejects "*" and an
+# empty list in production.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=config.ALLOWED_ORIGINS or ["http://localhost:8000"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+app.include_router(auth_router)
+
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/health", include_in_schema=False)
+def health():
+    """Liveness and database check. Deliberately cheap: /api/stats runs
+    COUNT(*) over many tables and gets slower as the data grows, so it is the
+    wrong thing for a load balancer to poll."""
+    ok, detail = healthy()
+    return JSONResponse(
+        status_code=200 if ok else 503,
+        content={"status": "ok" if ok else "degraded", "database": detail,
+                 "environment": config.ENV},
+    )
 
 TOPICAL_FORM_KEYWORDS = (
     "gel", "cream", "ointment", "lotion", "shampoo", "powder",
@@ -89,6 +144,39 @@ def is_topical_dosage_form(dosage_form: str | None) -> bool:
     return any(k in dform for k in TOPICAL_FORM_KEYWORDS)
 
 
+# Table names cannot be passed as query parameters, so the three places that
+# need one interpolate it into the SQL string. Today every caller passes a
+# module-level constant, so there is no injection path -- this allow-list makes
+# sure there can never become one, however the code is refactored later.
+_KNOWN_TABLES: frozenset[str] = frozenset({
+    # clinical rule tables
+    "ddi_evidence_rules",
+    "nice_review_rules",
+    "ingredient_pk_mechanisms",
+    "ingredient_target_actions",
+    "ingredient_clinical_metadata",
+    "ingredient_organ_toxicity",
+    "ingredient_renal_thresholds",
+    "ingredient_qt_serotonin_registry",
+    "ingredient_pregnancy_risks",
+    # reference tables counted by /api/stats
+    "biological_targets",
+    "biological_pathways",
+    "generic_clinical_profiles",
+    "products",
+    "ingredients",
+    "brands",
+    # India-specific, added by migration 0002
+    "banned_fdc_combinations",
+})
+
+
+def _safe_table(name: str) -> str:
+    if name not in _KNOWN_TABLES:
+        raise ValueError(f"{name!r} is not a known ARPA table; refusing to build SQL with it.")
+    return name
+
+
 def table_exists(cur: psycopg.Cursor, table_name: str) -> bool:
     cur.execute("SELECT to_regclass(%s) IS NOT NULL", (table_name,))
     row = cur.fetchone()
@@ -119,7 +207,7 @@ def clinical_coverage(cur: psycopg.Cursor) -> list[dict]:
         if not table_exists(cur, table):
             skipped.append({"check": label, "table": table, "reason": "table missing from database"})
             continue
-        cur.execute(f"SELECT EXISTS (SELECT 1 FROM {table} LIMIT 1)")
+        cur.execute(f"SELECT EXISTS (SELECT 1 FROM {_safe_table(table)} LIMIT 1)")
         row = cur.fetchone()
         if not (row and row[0]):
             skipped.append({"check": label, "table": table, "reason": "no data loaded"})
@@ -1062,7 +1150,9 @@ def find_coverage_gaps(
         if not ids or not table_exists(cur, table):
             return [name[i] for i in ids]
         rows = fetch_registry_rows(
-            cur, f"SELECT DISTINCT ingredient_id FROM {table} WHERE ingredient_id = ANY(%s)", ids
+            cur,
+            f"SELECT DISTINCT ingredient_id FROM {_safe_table(table)} WHERE ingredient_id = ANY(%s)",
+            ids
         )
         have = {r[0] for r in rows}
         return [name[i] for i in ids if i not in have]
@@ -1398,7 +1488,14 @@ class PrescriptionAuditRequest(BaseModel):
         None,
         description="Items the doctor confirmed on the Scribe pad; matched by name, resolved by exact product_id",
     )
-    live_sync: bool = Field(True, description="Automatically fetch unknown brands from Eka Care")
+    live_sync: bool = Field(
+        default_factory=lambda: config.LIVE_SYNC_DEFAULT,
+        description=(
+            "Fetch unknown brands from Eka Care during the audit. Off by default: "
+            "it makes latency unbounded and the same prescription non-reproducible, "
+            "because the database changes mid-request."
+        ),
+    )
     include_theoretical: bool = Field(
         False,
         description="Include Scheife 'Theoretical' mechanistic extrapolation DDIs",
@@ -1788,15 +1885,15 @@ def serve_ui():
 
 
 @app.get("/api/stats")
-def get_stats():
+def get_stats(user: dict = Depends(current_user)):
     def safe_count(cur: psycopg.Cursor, tbl: str, where_sql: str = "") -> int:
         if not table_exists(cur, tbl):
             return 0
-        cur.execute(f"SELECT COUNT(*) FROM {tbl} {where_sql}")
+        cur.execute(f"SELECT COUNT(*) FROM {_safe_table(tbl)} {where_sql}")
         res = cur.fetchone()
         return int(res[0]) if res else 0
 
-    with psycopg.connect(DEFAULT_DB_URL) as conn:
+    with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -1829,8 +1926,8 @@ def get_stats():
 
 
 @app.get("/api/products/{product_id}")
-def get_single_product(product_id: str):
-    with psycopg.connect(DEFAULT_DB_URL) as conn:
+def get_single_product(product_id: str, user: dict = Depends(current_user)):
+    with get_conn() as conn:
         with conn.cursor() as cur:
             detail = get_product_detail(cur, product_id)
     if not detail:
@@ -1841,6 +1938,7 @@ def get_single_product(product_id: str):
 def predict_medicine_prefix(
     q: str = Query(..., min_length=1, max_length=80),
     limit: int = Query(25, ge=1, le=50),
+    user: dict = Depends(current_user),
 ):
     prefix = q.strip()
     if not prefix:
@@ -1849,7 +1947,7 @@ def predict_medicine_prefix(
     like_prefix = f"{prefix}%"
     like_contains = f"%{prefix}%"
 
-    with psycopg.connect(DEFAULT_DB_URL) as conn:
+    with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -1915,9 +2013,13 @@ def predict_medicine_prefix(
 def search_medicines(
     q: str = Query(..., min_length=2, description="Medicine brand name, chemical salt, or WHO ATC code"),
     mode: Literal["brand", "composition"] = Query("brand"),
-    live_sync: bool = Query(True, description="Automatically fetch from Eka Care if not found locally"),
+    live_sync: bool = Query(
+        config.LIVE_SYNC_DEFAULT,
+        description="Fetch from Eka Care if not found locally. Off by default in production.",
+    ),
     force_sync: bool = Query(False, description="Force live Eka Care fetch before searching local DB"),
     limit: int = Query(15, ge=1, le=100),
+    user: dict = Depends(current_user),
 ):
     query = q.strip()
     if len(query) < 2:
@@ -1939,7 +2041,7 @@ def search_medicines(
     )
 
     def run_local():
-        with psycopg.connect(DEFAULT_DB_URL) as conn:
+        with get_conn() as conn:
             with conn.cursor() as cur:
                 if mode == "brand":
                     candidates = find_brand_candidates(cur, query, limit=limit)
@@ -1975,7 +2077,6 @@ def search_medicines(
     }
 
 
-@app.post("/api/audit-prescription")
 def audit_prescription(body: PrescriptionAuditRequest):
     cleaned_inputs = [m.strip() for m in body.medicines if m and len(m.strip()) >= 2]
     if not cleaned_inputs:
@@ -1991,7 +2092,7 @@ def audit_prescription(body: PrescriptionAuditRequest):
     unique_ingredients: dict[str, dict] = {}
     synced_from_eka: list[str] = []
 
-    with psycopg.connect(DEFAULT_DB_URL) as conn:
+    with get_conn() as conn:
         with conn.cursor() as cur:
             refs_map = get_scientific_references_map(cur)
             checks_skipped = clinical_coverage(cur)
@@ -2360,9 +2461,79 @@ def audit_prescription(body: PrescriptionAuditRequest):
     }
 
 
+@app.post("/api/audit-prescription")
+def audit_prescription_route(
+    body: PrescriptionAuditRequest,
+    request: Request,
+    user: dict = Depends(current_user),
+):
+    """The HTTP route. audit_prescription() above stays a plain function so the
+    regression scripts can call it directly without a web request.
+
+    Everything this adds is about being able to answer, later, exactly what was
+    shown to whom and by which version of the rules."""
+    started = time.perf_counter()
+    result = audit_prescription(body)
+    duration_ms = int((time.perf_counter() - started) * 1000)
+
+    try:
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                version = ruleset.current(cur)
+                result["ruleset_version"] = version
+                result["audited_at"] = datetime.now(timezone.utc).isoformat()
+                summary = result.get("summary") or {}
+                cur.execute(
+                    """
+                    INSERT INTO audit_log (
+                        user_id, clinic_id, ruleset_version, medicines_in,
+                        confirmed_items, patient_context, overall_risk,
+                        resolved_count, unresolved_count, alert_counts,
+                        checks_skipped, duration_ms, response_payload
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    """,
+                    (
+                        None if user.get("user_id") == "demo" else user.get("user_id"),
+                        user.get("clinic_id"),
+                        version,
+                        body.medicines,
+                        Json([ci.model_dump() for ci in (body.confirmed_items or [])]),
+                        Json(body.patient_context.model_dump() if body.patient_context else None),
+                        result.get("overall_risk"),
+                        summary.get("resolved_brands"),
+                        summary.get("unresolved_count"),
+                        Json({k: v for k, v in summary.items() if k.endswith("_count")
+                              or k.endswith("_total")}),
+                        Json(result.get("checks_skipped")),
+                        duration_ms,
+                        Json(result),
+                    ),
+                )
+    except Exception as exc:  # noqa: BLE001
+        # A failure to write the audit row must not deny a prescriber their
+        # clinical result -- but it is never silent, because an audit gap is a
+        # compliance problem in its own right.
+        logger.error("audit_log write failed: %s", exc, exc_info=True)
+        result.setdefault("warnings", []).append(
+            "This audit was not recorded in the audit log."
+        )
+        if "ruleset_version" not in result:
+            result["ruleset_version"] = "unknown"
+
+    logger.info(
+        "audit complete risk=%s meds=%d duration_ms=%d",
+        result.get("overall_risk"), len(body.medicines), duration_ms,
+        extra={"user_id": user.get("user_id"),
+               "ruleset_version": result.get("ruleset_version"),
+               "duration_ms": duration_ms},
+    )
+    return result
+
+
 @app.get("/api/products/{product_id}/substitutes")
-def get_substitutes(product_id: str, limit: int = Query(25, ge=1, le=100)):
-    with psycopg.connect(DEFAULT_DB_URL) as conn:
+def get_substitutes(product_id: str, limit: int = Query(25, ge=1, le=100),
+                    user: dict = Depends(current_user)):
+    with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT brand_name::text, COALESCE(dosage_form, product_type, 'Unknown') FROM drug_products WHERE product_id = %s",
@@ -2472,7 +2643,7 @@ def trim_audit_payload(payload: dict, budget: int = AI_BRIEF_BUDGET) -> tuple[st
 
 
 @app.post("/api/ai-clinical-brief")
-def generate_ai_clinical_brief(body: AiSummaryRequest):
+def generate_ai_clinical_brief(body: AiSummaryRequest, user: dict = Depends(current_user)):
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise HTTPException(
@@ -2503,8 +2674,15 @@ Audit JSON:
 """
 
     try:
-        client = genai.Client(api_key=api_key)
-        model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+        # An explicit timeout: without one a slow Gemini call holds a worker
+        # open indefinitely, and the whole service stops answering.
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=int(config.GEMINI_BRIEF_TIMEOUT_S * 1000)
+            ),
+        )
+        model_name = config.GEMINI_MODEL
         resp = client.models.generate_content(
             model=model_name,
             contents=prompt,

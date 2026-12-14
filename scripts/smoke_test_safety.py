@@ -31,4 +31,10 @@ for name, meds, ctx, check in CASES:
         print(f"  {RED}FAIL{RST} {name}  -> overall {r['overall_risk']} (expected alert did not fire)")
 
 print(f"\n  {len(CASES) - failed - skipped} passed, {failed} failed, {skipped} skipped")
-sys.exit(1 if failed else 0)
+if skipped:
+    print(
+        f"\n  {skipped} case(s) were skipped because their drugs are missing from the "
+        f"database -- those checks did not run.",
+        file=sys.stderr,
+    )
+sys.exit(1 if (failed or skipped) else 0)

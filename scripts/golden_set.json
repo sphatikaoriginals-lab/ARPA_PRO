@@ -1,0 +1,37 @@
+{
+  "_README": [
+    "The golden set: interactions ARPA must never miss.",
+    "",
+    "status 'required' -> a rule MUST exist. scripts/test_golden_set.py fails if it does not.",
+    "status 'known_gap' -> no rule yet, openly tracked. Not a test failure, but it is counted,",
+    "and the count is the number you report honestly rather than implying full coverage.",
+    "",
+    "Workflow: add the rule from a cited source, have a clinician review it, then move the",
+    "entry from known_gap to required in the same commit. The count going down is progress",
+    "you can show.",
+    "",
+    "Scope the drug list to NLEM 2022 so the target stays finite and reachable."
+  ],
+  "pairs": [
+    {"a": "Warfarin", "b": "Fluconazole", "status": "known_gap", "expect_min_severity": "Major", "why": "CYP2C9 inhibition, bleeding risk"},
+    {"a": "Allopurinol", "b": "Azathioprine", "status": "known_gap", "expect_min_severity": "Contraindicated", "why": "Xanthine oxidase block, marrow suppression"},
+    {"a": "Simvastatin", "b": "Gemfibrozil", "status": "known_gap", "expect_min_severity": "Contraindicated", "why": "Rhabdomyolysis"},
+    {"a": "Verapamil", "b": "Metoprolol", "status": "known_gap", "expect_min_severity": "Major", "why": "Bradycardia, AV block"},
+    {"a": "Valproate", "b": "Meropenem", "status": "known_gap", "expect_min_severity": "Major", "why": "Valproate levels collapse, seizure risk"},
+    {"a": "Clarithromycin", "b": "Simvastatin", "status": "known_gap", "expect_min_severity": "Contraindicated", "why": "CYP3A4 inhibition, rhabdomyolysis"},
+    {"a": "Methotrexate", "b": "Trimethoprim", "status": "known_gap", "expect_min_severity": "Contraindicated", "why": "Additive antifolate, pancytopenia"},
+    {"a": "Enalapril", "b": "Spironolactone", "status": "known_gap", "expect_min_severity": "Major", "why": "Hyperkalaemia"},
+    {"a": "Warfarin", "b": "Diclofenac", "status": "known_gap", "expect_min_severity": "Major", "why": "GI bleeding"},
+    {"a": "Amiodarone", "b": "Digoxin", "status": "known_gap", "expect_min_severity": "Major", "why": "Digoxin toxicity"},
+    {"a": "Linezolid", "b": "Fluoxetine", "status": "known_gap", "expect_min_severity": "Major", "why": "Serotonin syndrome"},
+    {"a": "Ciprofloxacin", "b": "Tizanidine", "status": "known_gap", "expect_min_severity": "Contraindicated", "why": "CYP1A2 inhibition, hypotension"},
+    {"a": "Rifampicin", "b": "Ethinylestradiol", "status": "known_gap", "expect_min_severity": "Major", "why": "Contraceptive failure"},
+    {"a": "Clopidogrel", "b": "Omeprazole", "status": "known_gap", "expect_min_severity": "Moderate", "why": "CYP2C19, reduced antiplatelet effect"},
+    {"a": "Lithium", "b": "Hydrochlorothiazide", "status": "known_gap", "expect_min_severity": "Major", "why": "Lithium toxicity"},
+    {"a": "Metformin", "b": "Iohexol", "status": "known_gap", "expect_min_severity": "Major", "why": "Contrast, lactic acidosis"},
+    {"a": "Phenytoin", "b": "Isoniazid", "status": "known_gap", "expect_min_severity": "Moderate", "why": "Phenytoin toxicity"},
+    {"a": "Theophylline", "b": "Ciprofloxacin", "status": "known_gap", "expect_min_severity": "Major", "why": "Theophylline toxicity"},
+    {"a": "Carbamazepine", "b": "Clarithromycin", "status": "known_gap", "expect_min_severity": "Major", "why": "Carbamazepine toxicity"},
+    {"a": "Spironolactone", "b": "Potassium chloride", "status": "known_gap", "expect_min_severity": "Major", "why": "Hyperkalaemia"}
+  ]
+}

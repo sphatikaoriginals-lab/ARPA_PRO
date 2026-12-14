@@ -15,14 +15,22 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import re
 import time
 
 import psycopg
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+
+import config
+import ratelimit
+from auth import current_user
+from db import get_conn
+
+logger = logging.getLogger("arpa.scribe")
 
 router = APIRouter()
 
@@ -50,6 +58,15 @@ def _confusion_variants(text: str, cap: int = 6) -> list[str]:
         if len(out) >= cap:
             break
     return out
+
+
+class HandwritingUnreadable(Exception):
+    """Gemini answered, but not with anything we could parse.
+
+    This used to return an empty list, which is indistinguishable from "the
+    line was blank" -- so on the tablet a failed read looked like an empty
+    chip row, with nothing telling the doctor to write again or type.
+    """
 
 
 class RecognizeRequest(BaseModel):
@@ -98,9 +115,16 @@ def _read_handwriting(png: bytes) -> list[str]:
         "Drop dosing instructions like 1-0-1, BD, TDS, x5d. "
         "If the line is blank or not a medicine, return an empty list. Never guess a drug that is not written."
     )
-    client = genai.Client(api_key=api_key)
+    # Explicit timeout: a doctor is standing there with a stylus. Fail fast and
+    # let them type rather than holding a worker open on a slow call.
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=int(config.GEMINI_SCRIBE_TIMEOUT_S * 1000)
+        ),
+    )
     resp = client.models.generate_content(
-        model=os.getenv("GEMINI_SCRIBE_MODEL", os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")),
+        model=config.GEMINI_SCRIBE_MODEL,
         contents=[types.Part.from_bytes(data=png, mime_type="image/png"), prompt],
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
@@ -111,7 +135,8 @@ def _read_handwriting(png: bytes) -> list[str]:
     try:
         parsed = json.loads(resp.text or "{}")
     except json.JSONDecodeError:
-        return []
+        logger.warning("handwriting reader returned unparseable output")
+        raise HandwritingUnreadable("The reader returned an unexpected response.")
     out: list[str] = []
     for r in parsed.get("readings", [])[:3]:
         r = str(r).strip()
@@ -217,7 +242,7 @@ def _match_readings(readings: list[str], limit: int = 4) -> list[dict]:
 
     best: dict[str, dict] = {}
     generics: list[dict] = []
-    with psycopg.connect(_db_url()) as conn:
+    with get_conn() as conn:
         with conn.cursor() as cur:
             for rank, text in enumerate(readings):
                 penalty = 0.03 * rank  # later readings are less likely
@@ -290,14 +315,29 @@ def serve_scribe():
 
 
 @router.post("/api/scribe/recognize")
-def scribe_recognize(body: RecognizeRequest):
+def scribe_recognize(body: RecognizeRequest, user: dict = Depends(current_user)):
+    # Every call here is an image sent to Gemini, so it costs money: cap it per
+    # account so a loop in the tablet UI cannot run up a bill overnight.
+    ratelimit.check(
+        f"scribe:{user.get('user_id')}",
+        config.SCRIBE_RATE_PER_MIN,
+        config.SCRIBE_RATE_PER_DAY,
+    )
     t0 = time.perf_counter()
     png = _decode_png(body.image)
     try:
         readings = _read_handwriting(png)
     except HTTPException:
         raise
+    except HandwritingUnreadable as exc:
+        # 422, not 502: the service answered, we just could not use it. The UI
+        # shows "could not read - write again or type".
+        raise HTTPException(
+            status_code=422,
+            detail=f"Could not read that line. Write it again, or type the name. ({exc})",
+        )
     except Exception as exc:
+        logger.error("handwriting service error: %s", exc, exc_info=True)
         raise HTTPException(status_code=502, detail=f"Handwriting service error: {type(exc).__name__}")
     t1 = time.perf_counter()
     candidates = _match_readings(readings) if readings else []
@@ -311,7 +351,7 @@ def scribe_recognize(body: RecognizeRequest):
 
 
 @router.post("/api/scribe/match")
-def scribe_match(body: MatchRequest):
+def scribe_match(body: MatchRequest, user: dict = Depends(current_user)):
     t0 = time.perf_counter()
     text = body.text.strip()
     candidates = _match_readings([text])

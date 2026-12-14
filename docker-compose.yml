@@ -1,0 +1,56 @@
+# Production shape: one app container behind Caddy.
+#
+# The database is deliberately NOT here. Use a managed PostgreSQL instance in
+# an India region (AWS RDS ap-south-1, Azure Central India, GCP asia-south1) so
+# backups, patching and point-in-time recovery are someone else's job, and set
+# ARPA_DATABASE_URL to point at it.
+#
+# For a purely local run, uncomment the db service at the bottom.
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ARPA_ENV: production
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ARPA_DOMAIN: ${ARPA_DOMAIN:?set ARPA_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+# Local-only database. Do not use this in production.
+#  db:
+#    image: postgres:17
+#    restart: unless-stopped
+#    environment:
+#      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it}
+#      POSTGRES_DB: arpa_pro
+#    volumes:
+#      - pgdata:/var/lib/postgresql/data
+#    ports:
+#      - "127.0.0.1:5432:5432"
+#  volumes:
+#    pgdata:

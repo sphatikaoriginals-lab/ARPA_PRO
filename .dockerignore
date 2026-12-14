@@ -1,0 +1,16 @@
+.git
+.venv
+__pycache__
+*.pyc
+.env
+.enyv
+backups/
+logs/
+data_sources/
+database/arpa.db
+*.dump
+*.sql.gz
+*.bak-*
+.DS_Store
+.vscode/
+Claude outputs/
