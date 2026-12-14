@@ -314,6 +314,17 @@ def serve_scribe():
     return FileResponse(page)
 
 
+@router.get("/pad", include_in_schema=False)
+def serve_pad():
+    """The new prescribing pad. scribe.html stays untouched at /scribe so the
+    working demo keeps working while this one is being tried out."""
+    from app import STATIC_DIR
+    page = STATIC_DIR / "pad.html"
+    if not page.exists():
+        raise HTTPException(status_code=404, detail="static/pad.html not found")
+    return FileResponse(page)
+
+
 @router.post("/api/scribe/recognize")
 def scribe_recognize(body: RecognizeRequest, user: dict = Depends(current_user)):
     # Every call here is an image sent to Gemini, so it costs money: cap it per

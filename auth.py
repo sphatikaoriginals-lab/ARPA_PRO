@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field, field_validator
 
 import config
 from db import get_conn
@@ -50,8 +50,19 @@ def _token_digest(token: str) -> str:
 
 
 class LoginRequest(BaseModel):
-    email: EmailStr
+    # Deliberately a plain str, not pydantic's EmailStr: that pulls in the
+    # email-validator package, and strict RFC validation of an address we only
+    # ever use as a lookup key buys nothing here.
+    email: str = Field(..., min_length=3, max_length=254)
     password: str = Field(..., min_length=8, max_length=256)
+
+    @field_validator("email")
+    @classmethod
+    def _looks_like_an_address(cls, v: str) -> str:
+        v = v.strip()
+        if "@" not in v or v.startswith("@") or v.endswith("@") or " " in v:
+            raise ValueError("Enter a valid email address.")
+        return v
 
 
 def _lookup_session(token: str) -> dict | None:
