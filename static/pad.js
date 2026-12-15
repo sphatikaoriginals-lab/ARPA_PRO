@@ -66,6 +66,8 @@ function patientContext() {
     age: p.age, egfr: p.egfr, hepatic_status: p.hepatic_status,
     pregnancy_status: p.pregnancy_status, has_asthma_copd: p.has_asthma_copd,
     potassium_meq_l: p.potassium_meq_l,
+    // Split on commas and slashes: prescribers write "sulfa, penicillin".
+    allergies: (p.allergies || "").split(/[,;/]+/).map((s) => s.trim()).filter(Boolean),
   };
 }
 function patientLine() {
@@ -211,6 +213,25 @@ function safetyPanel() {
   if (!a) return `<div class="empty">${S.meds.length ? "Checking…" : "Write a medicine to begin."}</div>`;
 
   let warn = "";
+  // Allergy findings go first and are never collapsed: a drug from a class the
+  // patient reacted to is the most actionable thing on this screen.
+  const alg = a.allergy || {};
+  for (const al of alg.alerts || []) {
+    warn += `<div class="alert a-${sevCls(al.severity)}" style="margin-bottom:12px">
+      <div class="a-title sev-${sevCls(al.severity)}">${mark(al.severity)}
+        <span style="color:var(--ink)">Allergy: ${esc(al.generic_name)}</span></div>
+      <div class="a-body">${esc(al.clinical_management)}</div>
+      ${al.kind === "cross_class" ? '<div class="tiny">Different class \u2014 possible cross-reactivity, your judgement</div>' : ""}
+      ${!al.reviewed_by ? '<div class="tiny">This allergy rule has not been reviewed by a clinician yet</div>' : ""}
+    </div>`;
+  }
+  if ((alg.unmatched_terms || []).length)
+    warn += `<div class="warnbox"><b>Allergy not understood:</b> ${esc(alg.unmatched_terms.join(", "))}.
+      ARPA could not map this to a drug class, so <b>nothing was checked against it</b>.</div>`;
+  if (alg.table_missing)
+    warn += `<div class="warnbox"><b>Allergy checking is not available</b> — the allergy tables are not loaded.
+      The allergies shown above were not checked.</div>`;
+
   if ((a.unresolved_medicines || []).length)
     warn += `<div class="warnbox"><b>Not analysed:</b> ${esc(a.unresolved_medicines.join(", "))}. These were not checked at all.</div>`;
   if ((a.checks_skipped || []).length)
@@ -501,7 +522,7 @@ function patientDialog() {
       ${["Not applicable", "Not pregnant", "Pregnant", "Unknown"].map((v) => `<option${p.pregnancy_status === v ? " selected" : ""}>${v}</option>`).join("")}
     </select></label>
     <label class="fld"><span>Serum potassium (mEq/L)</span><input name="potassium_meq_l" type="number" step="0.1" value="${p.potassium_meq_l ?? ""}"></label>
-    <label class="fld"><span>Allergies (shown, not yet checked by ARPA)</span><input name="allergies" value="${esc(p.allergies)}"></label>
+    <label class="fld"><span>Allergies \u2014 comma separated (e.g. sulfa, penicillin)</span><input name="allergies" value="${esc(p.allergies)}" placeholder="sulfa drugs, penicillin"></label>
     <div style="display:flex;gap:10px;justify-content:flex-end">
       <button class="btn" value="cancel">Cancel</button>
       <button class="btn btn-primary" value="ok">Save</button></div></form>`;

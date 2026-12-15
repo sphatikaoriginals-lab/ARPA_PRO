@@ -159,6 +159,8 @@ _KNOWN_TABLES: frozenset[str] = frozenset({
     "ingredient_renal_thresholds",
     "ingredient_qt_serotonin_registry",
     "ingredient_pregnancy_risks",
+    "allergy_classes",
+    "allergy_cross_reactions",
     # reference tables counted by /api/stats
     "biological_targets",
     "biological_pathways",
@@ -197,6 +199,7 @@ CLINICAL_CHECK_TABLES: tuple[tuple[str, str], ...] = (
     ("ingredient_renal_thresholds", "Kidney (eGFR) dose rules"),
     ("ingredient_qt_serotonin_registry", "QT prolongation & serotonin burden"),
     ("ingredient_pregnancy_risks", "Pregnancy & lactation risks"),
+    ("allergy_classes", "Drug allergy classes"),
 )
 
 
@@ -1463,6 +1466,11 @@ def scan_nrces_interaction_mentions(
 
 
 class PatientContext(BaseModel):
+    # Free text as the prescriber wrote it ("sulfa drugs", "penicillin").
+    # Matched against allergy_classes.patient_terms; anything ARPA cannot map
+    # is reported back as unmatched rather than quietly ignored, because an
+    # allergy the system did not understand is the one that hurts someone.
+    allergies: list[str] | None = None
     age: int | None = None
     egfr: float | None = None
     hepatic_status: str | None = None        # normal, abnormal, not_entered, unknown
@@ -1573,6 +1581,123 @@ def split_organ_findings(
             else:
                 reference.setdefault(organ, []).append(r)
     return actionable, reference
+
+
+def evaluate_allergies(
+    cur: psycopg.Cursor,
+    unique_ingredients: dict[str, dict],
+    patient_context: "PatientContext | None",
+) -> dict:
+    """Match what the patient is allergic to against what is being prescribed.
+
+    Two kinds of finding, kept apart deliberately:
+      - direct: the drug IS in the class the patient reacted to. Contraindicated.
+      - cross-class: a different class with possible cross-reactivity. Reported
+        lower, and labelled as such, because it is a clinical judgement the
+        prescriber has to make with the actual reaction history in front of them.
+
+    Anything the patient typed that ARPA could not map to a class is returned in
+    `unmatched_terms`. Silence there would be the worst possible outcome: the
+    prescriber sees an allergy on the screen and assumes it was checked.
+    """
+    pctx = patient_context or PatientContext()
+    terms = [t.strip().lower() for t in (pctx.allergies or []) if t and t.strip()]
+    result = {"alerts": [], "unmatched_terms": [], "classes_checked": [],
+              "table_missing": False}
+    if not terms:
+        return result
+    if not table_exists(cur, "allergy_classes"):
+        result["table_missing"] = True
+        result["unmatched_terms"] = terms
+        return result
+
+    cur.execute(
+        "SELECT allergy_key, label, atc_prefixes, name_patterns, patient_terms,"
+        " clinical_note, reviewed_by FROM allergy_classes"
+    )
+    classes = [
+        {"key": r[0], "label": r[1], "prefixes": r[2] or [], "names": r[3] or [],
+         "terms": r[4] or [], "note": r[5], "reviewed_by": r[6]}
+        for r in cur.fetchall()
+    ]
+
+    matched: dict[str, dict] = {}
+    for term in terms:
+        hit = None
+        for c in classes:
+            if any(term == t or term in t or t in term for t in c["terms"]) or term == c["key"]:
+                hit = c
+                break
+        if hit:
+            matched[hit["key"]] = hit
+            result["classes_checked"].append({"term": term, "class": hit["label"]})
+        else:
+            result["unmatched_terms"].append(term)
+
+    if not matched:
+        return result
+
+    cross: dict[str, list[dict]] = {}
+    if table_exists(cur, "allergy_cross_reactions"):
+        cur.execute(
+            "SELECT allergy_key, cross_class_key, severity, clinical_note, reviewed_by"
+            "  FROM allergy_cross_reactions WHERE allergy_key = ANY(%s)",
+            (list(matched.keys()),),
+        )
+        for key, other, sev, note, rev in cur.fetchall():
+            cross.setdefault(other, []).append(
+                {"from": key, "severity": sev, "note": note, "reviewed_by": rev}
+            )
+
+    by_key = {c["key"]: c for c in classes}
+
+    def class_of(ing: dict) -> list[str]:
+        atc = (ing.get("primary_atc") or "")
+        name = (ing.get("generic_name") or "").lower()
+        keys = []
+        for c in classes:
+            if atc and any(atc.startswith(p) for p in c["prefixes"]):
+                keys.append(c["key"]); continue
+            if any(pat in name for pat in c["names"]):
+                keys.append(c["key"])
+        return keys
+
+    for iid, ing in unique_ingredients.items():
+        for key in class_of(ing):
+            if key in matched:
+                c = matched[key]
+                result["alerts"].append({
+                    "kind": "direct",
+                    "severity": "Contraindicated",
+                    "generic_name": ing["generic_name"],
+                    "brands": sorted(set(ing.get("brands") or [])),
+                    "allergy_class": c["label"],
+                    "clinical_management":
+                        f"The patient reports an allergy to {c['label'].lower()} and "
+                        f"{ing['generic_name']} belongs to that class. Do not prescribe "
+                        f"unless the reported reaction has been reviewed and excluded.",
+                    "evidence_note": c["note"],
+                    "reviewed_by": c["reviewed_by"],
+                })
+            elif key in cross:
+                for x in cross[key]:
+                    src_label = by_key.get(x["from"], {}).get("label", x["from"])
+                    result["alerts"].append({
+                        "kind": "cross_class",
+                        "severity": x["severity"],
+                        "generic_name": ing["generic_name"],
+                        "brands": sorted(set(ing.get("brands") or [])),
+                        "allergy_class": by_key.get(key, {}).get("label", key),
+                        "clinical_management":
+                            f"The patient reports an allergy to {src_label.lower()}. "
+                            f"{ing['generic_name']} is a different class, but cross-reactivity "
+                            f"is possible. {x['note']}",
+                        "evidence_note": x["note"],
+                        "reviewed_by": x["reviewed_by"],
+                    })
+
+    result["alerts"].sort(key=lambda a: (SEVERITY_ORDER.get(a["severity"], 9), a["generic_name"]))
+    return result
 
 
 def evaluate_phase6_registries(
@@ -2299,6 +2424,7 @@ def audit_prescription(body: PrescriptionAuditRequest):
             total_molecular_targets = sum(len(x["targets"]) for x in molecular_targets_by_ingredient)
 
             phase6_registries, phase6_refs = evaluate_phase6_registries(cur, unique_ingredients, body.patient_context)
+            allergy = evaluate_allergies(cur, unique_ingredients, body.patient_context)
 
             coverage = find_coverage_gaps(cur, unique_ingredients, structured_ddi_pairs, body.patient_context)
 
@@ -2363,7 +2489,13 @@ def audit_prescription(body: PrescriptionAuditRequest):
     flagged_organ_systems = sum(1 for rows in phase6_registries["organ_actionable_by_system"].values() if rows)
     organ_reference_systems = sum(1 for rows in phase6_registries["organ_reference_by_system"].values() if rows)
 
-    if contra_cnt > 0 or renal_contra > 0 or preg_contra > 0 or pulm_contra > 0 or sero_tier == "CRITICAL":
+    allergy_direct = sum(1 for a in allergy["alerts"] if a["kind"] == "direct")
+    allergy_cross = sum(1 for a in allergy["alerts"] if a["kind"] == "cross_class")
+
+    # A drug from a class the patient reacted to is as serious as a
+    # contraindicated interaction, so it raises the overall tier the same way.
+    if (contra_cnt > 0 or renal_contra > 0 or preg_contra > 0 or pulm_contra > 0
+            or sero_tier == "CRITICAL" or allergy_direct > 0):
         overall_risk = "CRITICAL"
     elif major_cnt > 0 or nice_high_cnt > 0 or renal_major > 0 or preg_major > 0 or qt_tier == "HIGH" or sero_tier == "HIGH":
         overall_risk = "HIGH"
@@ -2431,6 +2563,9 @@ def audit_prescription(body: PrescriptionAuditRequest):
             "molecular_targets_count": total_molecular_targets,
             "shared_target_overlaps": len(shared_targets),
             "shared_reactome_pathways": len(shared_pathways),
+            "allergy_alerts": allergy_direct,
+            "allergy_cross_class_alerts": allergy_cross,
+            "allergy_terms_not_understood": len(allergy["unmatched_terms"]),
             "renal_alerts": len(phase6_registries["renal_alerts"]),
             "qt_risk_tier": qt_tier,
             "serotonin_risk_tier": sero_tier,
@@ -2441,6 +2576,7 @@ def audit_prescription(body: PrescriptionAuditRequest):
         },
         "checks_skipped": checks_skipped,
         "coverage": coverage,
+        "allergy": allergy,
         "assumed_matches": assumed_matches,
         "synced_from_eka": synced_from_eka,
         "sync_errors": sync_errors,
