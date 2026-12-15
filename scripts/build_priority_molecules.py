@@ -55,7 +55,11 @@ SELECT
     COALESCE(a.n_codes, 0)                                    AS atc_code_count,
     LEFT(COALESCE(i.atc_code, ''), 1)                         AS atc_group,
     w.atc_name::text                                          AS atc_name,
-    i.is_nti,
+    -- Narrow therapeutic index is not a column on ingredients: app.py derives
+    -- it as "any of this ingredient's PK mechanisms is flagged NTI". Same rule
+    -- here, so the sheet and the engine never disagree.
+    EXISTS (SELECT 1 FROM ingredient_pk_mechanisms k
+             WHERE k.ingredient_id = i.ingredient_id AND k.is_nti) AS is_nti,
     EXISTS (SELECT 1 FROM ddi_evidence_rules d
              WHERE d.ingredient_a_id = i.ingredient_id OR d.ingredient_b_id = i.ingredient_id) AS has_ddi,
     EXISTS (SELECT 1 FROM ingredient_pk_mechanisms m WHERE m.ingredient_id = i.ingredient_id)  AS has_pk,
