@@ -105,6 +105,12 @@ SCRIBE_RATE_PER_DAY = _int("ARPA_SCRIBE_RATE_PER_DAY", 2000)
 LOG_LEVEL = os.getenv("ARPA_LOG_LEVEL", "INFO").upper()
 LOG_JSON = IS_PRODUCTION
 
+# Apollo brand list (brand -> ingredients) and the ARPA formulation sheet
+# (ingredients -> WHO ATC code), used by apollo_atc.py. Not in git (data_sources/).
+_DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data_sources", "apollo")
+APOLLO_CSV = os.getenv("ARPA_APOLLO_CSV", os.path.join(_DATA_DIR, "apollo_medicines.csv"))
+ATC_XLSX = os.getenv("ARPA_ATC_XLSX", os.path.join(_DATA_DIR, "Final_arpa_database.xlsx"))
+
 
 def check() -> list[str]:
     """Settings that are wrong rather than merely missing. Fatal in production."""

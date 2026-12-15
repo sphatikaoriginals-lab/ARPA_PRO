@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f3d3e">
+<title>ARPA · Brand to ATC</title>
+<style>
+  :root{
+    --ink:#0f1f24; --muted:#5b6b70; --line:#d9e1e3; --bg:#eef2f2; --card:#fff;
+    --brand:#0f3d3e; --brand2:#1f6f6a; --ok:#1f7a4d; --okbg:#e8f4ef; --warn:#8a5200; --warnbg:#fff4e0;
+    --high:#b0281a; --highbg:#fdecea; --r:14px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif}
+  button{font:inherit;cursor:pointer}
+  header{display:flex;align-items:center;gap:12px;padding:10px 18px;background:var(--brand);color:#fff}
+  header .logo{font-weight:800;letter-spacing:.06em;font-size:20px}
+  header .sub{opacity:.85;font-size:14px}
+  main{max-width:1100px;margin:0 auto;padding:16px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+  @media (max-width:860px){main{grid-template-columns:1fr}}
+  .panel{background:var(--card);border-radius:var(--r);box-shadow:0 1px 3px rgba(0,0,0,.08);padding:14px 16px}
+  .panel h2{margin:0 0 10px;font-size:14px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+  .search{display:flex;gap:8px}
+  .search input{flex:1;font-size:20px;padding:10px 12px;border:2px solid var(--brand2);border-radius:10px;min-height:52px}
+  .search button{min-width:96px;border:0;border-radius:10px;background:var(--brand);color:#fff;font-weight:700}
+  .strip{margin:10px 0 0;padding:10px 12px;border-radius:10px;font-size:15px}
+  .strip.info{background:#eef5f5;color:var(--brand)}
+  .strip.warn{background:var(--warnbg);color:var(--warn);border:1px solid #f0c98a}
+  .strip.alert{background:var(--highbg);color:var(--high);border:1px solid #f3b5ad;font-weight:600}
+  .strip.ok{background:var(--okbg);color:var(--ok);border:1px solid #bfe0cf}
+  .choices{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+  .choice{display:block;width:100%;text-align:left;border:1px solid var(--line);background:#fff;border-radius:12px;padding:10px 12px;min-height:56px}
+  .choice:hover{border-color:var(--brand2)}
+  .choice.sel{border:2px solid var(--brand2);background:#f3faf8}
+  .choice b{font-size:17px}
+  .choice .ing{display:block;color:var(--muted);font-size:13px;margin-top:2px;word-break:break-word}
+  .tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  .tag{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+  .tag.ok{background:var(--okbg);color:var(--ok);border-color:#bfe0cf}
+  .tag.warn{background:var(--warnbg);color:var(--warn);border-color:#f0c98a}
+  .tag.high{background:var(--highbg);color:var(--high);border-color:#f3b5ad}
+  .comp{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:10px}
+  .comp.bad{border-color:#f3b5ad;background:var(--highbg)}
+  .comp.choose{border-color:#f0c98a;background:var(--warnbg)}
+  .comp h3{margin:0 0 4px;font-size:16px}
+  .comp .msg{font-size:14px;color:var(--muted)}
+  .opt{display:flex;gap:10px;align-items:flex-start;padding:8px;border-radius:10px;margin-top:6px;background:#fff;border:1px solid var(--line);cursor:pointer}
+  .opt input{width:22px;height:22px;margin-top:2px;flex:none}
+  .opt .code{font-weight:800;font-family:ui-monospace,Menlo,monospace}
+  .opt .why{display:block;font-size:13px;color:var(--muted)}
+  .code-big{font:800 20px ui-monospace,Menlo,monospace;color:var(--ok)}
+  .confirm{margin-top:14px;width:100%;min-height:52px;border:0;border-radius:12px;background:var(--ok);color:#fff;font-weight:700;font-size:17px}
+  .empty{color:var(--muted);font-size:15px}
+  .err{color:var(--high);font-size:14px;margin-top:6px;min-height:1em}
+</style>
+</head>
+<body>
+<header><div class="logo">ARPA</div><div class="sub">Brand → ingredients → WHO ATC code · the doctor confirms every step</div></header>
+<main>
+  <section class="panel" aria-label="Find medicine">
+    <h2>1 · Medicine name</h2>
+    <form class="search" id="f" autocomplete="off">
+      <input id="q" type="text" placeholder="Dolo 650" autocapitalize="words" spellcheck="false" aria-label="Medicine name">
+      <button type="submit">Find</button>
+    </form>
+    <div class="err" id="qerr"></div>
+    <div id="msg"></div>
+    <div class="choices" id="choices"></div>
+  </section>
+  <section class="panel" aria-label="ATC code">
+    <h2>2 · Ingredients and ATC code</h2>
+    <div id="detail"><p class="empty">Select a medicine on the left.</p></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let current = null;   // product the doctor selected
+let seq = 0;          // ignore answers to older searches
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  let data = null; try { data = await r.json(); } catch (_) {}
+  if (r.status === 401) throw new Error("Not signed in. Sign in on the main ARPA page, then come back.");
+  if (!r.ok) throw new Error((data && data.detail) ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)) : ("HTTP " + r.status));
+  return data;
+}
+
+const MATCH = {
+  exact:              ["ok",   "Exact name"],
+  all_words:          ["ok",   "All words match"],
+  spelling_corrected: ["warn", "Close spelling: check"],
+  strength_not_found: ["high", "Strength NOT found"],
+};
+const STATUS = {
+  MATCHED:         ["ok",   "ATC found"],
+  NEEDS_SELECTION: ["warn", "ATC: doctor must choose"],
+  PARTIAL:         ["high", "Some ingredients have no ATC"],
+  NO_INGREDIENTS:  ["high", "No ingredients listed"],
+};
+const tag = ([cls, text]) => `<span class="tag ${cls}">${esc(text)}</span>`;
+
+async function search(q) {
+  const my = ++seq;
+  $("qerr").textContent = "";
+  if (!q.trim()) { $("qerr").textContent = "Type a medicine name first."; return; }
+  $("msg").innerHTML = `<div class="strip info">Searching…</div>`;
+  $("choices").innerHTML = "";
+  try {
+    const r = await api("/api/apollo/search?limit=10&q=" + encodeURIComponent(q));
+    if (my !== seq) return;
+    const allWeak = r.choices.length && r.choices.every((c) => c.match !== "exact" && c.match !== "all_words");
+    const cls = r.status === "not_found" ? "alert" : (allWeak ? "warn" : "info");
+    let note = r.message;
+    if (r.total_hits > r.choices.length) note += ` Showing ${r.choices.length} of ${r.total_hits}; add the strength or form to narrow it.`;
+    $("msg").innerHTML = `<div class="strip ${cls}">${esc(note)}</div>`;
+    $("choices").innerHTML = r.choices.map((c, i) => `
+      <button type="button" class="choice" data-i="${i}">
+        <b>${esc(c.drug_name)}</b>
+        <span class="ing">${esc(c.active_ingredient || "No ingredients listed")}${c.dosage_form ? " · " + esc(c.dosage_form) : ""}</span>
+        <span class="tags">${tag(MATCH[c.match] || ["", c.match])}${tag(STATUS[c.atc.status] || ["", c.atc.status])}
+          ${c.atc.atc_codes.map((x) => `<span class="tag">${esc(x)}</span>`).join("")}</span>
+      </button>`).join("");
+    [...$("choices").children].forEach((b) => b.addEventListener("click", () => {
+      [...$("choices").children].forEach((x) => x.classList.remove("sel"));
+      b.classList.add("sel");
+      showDetail(r.choices[+b.dataset.i]);
+    }));
+    $("detail").innerHTML = `<p class="empty">Select a medicine on the left.</p>`;
+  } catch (e) {
+    if (my !== seq) return;
+    $("msg").innerHTML = `<div class="strip alert">${esc(e.message)}</div>`;
+  }
+}
+
+function showDetail(p) {
+  current = p;
+  const a = p.atc;
+  const head = `<div><b style="font-size:18px">${esc(p.drug_name)}</b>
+    <div class="msg">${esc(p.active_ingredient || "")}${p.dosage_form ? " · " + esc(p.dosage_form) : ""}${a.route ? " · route: " + esc(a.route) : ""}</div></div>`;
+  const stripCls = {MATCHED: "ok", NEEDS_SELECTION: "warn", PARTIAL: "alert", NO_INGREDIENTS: "alert"}[a.status] || "warn";
+  const comps = a.components.map((c, i) => {
+    if (c.status === "MATCHED") {
+      return `<div class="comp"><h3>${esc(c.ingredient)}</h3>
+        <div class="code-big">${esc(c.atc)}</div>
+        <div class="msg">${esc(c.options[0] && c.options[0].example ? "Sheet row: " + c.options[0].example : "")} · matched by ${esc(c.basis)}</div></div>`;
+    }
+    if (c.status === "CHOOSE") {
+      return `<div class="comp choose"><h3>${esc(c.ingredient)} · choose one</h3><div class="msg">${esc(c.message)}</div>
+        ${c.options.map((o) => `<label class="opt"><input type="radio" name="c${i}" value="${esc(o.atc)}">
+          <span><span class="code">${esc(o.atc)}</span> · ${esc(o.form_group || "")}
+          <span class="why">${esc(o.example)}${o.why ? " — " + esc(o.why) : ""}</span></span></label>`).join("")}</div>`;
+    }
+    return `<div class="comp bad"><h3>${esc(c.ingredient)} · no ATC code</h3><div class="msg">${esc(c.message)}</div></div>`;
+  }).join("");
+  $("detail").innerHTML = head + `<div class="strip ${stripCls}">${esc(a.message)}</div>` + comps +
+    `<button class="confirm" id="ok" type="button">Confirm this medicine</button><div class="err" id="cerr"></div><div id="done"></div>`;
+  $("detail").querySelectorAll("input[type=radio]").forEach((x) => x.addEventListener("change", () => { $("cerr").textContent = ""; }));
+  $("ok").addEventListener("click", confirmPick);
+}
+
+async function confirmPick() {
+  const p = current; if (!p) return;
+  const selections = {};
+  const unchosen = [];
+  p.atc.components.forEach((c, i) => {
+    if (c.status !== "CHOOSE") return;
+    const r = $("detail").querySelector(`input[name="c${i}"]:checked`);
+    if (r) selections[i] = r.value; else unchosen.push(c.ingredient);
+  });
+  if (unchosen.length) { $("cerr").textContent = "Choose an ATC code for: " + unchosen.join(", "); return; }
+  $("cerr").textContent = "";
+  try {
+    const r = await api("/api/apollo/confirm", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({product_id: p.product_id, selections})});
+    const miss = r.missing.length
+      ? `<div class="strip alert">No ATC code for: ${esc(r.missing.join(", "))}. Checks that need these codes will NOT run for them.</div>` : "";
+    $("done").innerHTML = `<div class="strip ok">Confirmed: <b>${esc(r.drug_name)}</b> → ${r.atc_codes.map((x) => `<span class="code-big" style="font-size:16px">${esc(x)}</span>`).join(" + ") || "no code"}</div>` + miss;
+  } catch (e) {
+    $("cerr").textContent = e.message;
+  }
+}
+
+$("f").addEventListener("submit", (e) => { e.preventDefault(); search($("q").value); });
+$("q").addEventListener("input", () => { $("qerr").textContent = ""; });
+</script>
+</body>
+</html>

@@ -2857,3 +2857,8 @@ Audit JSON:
 from scribe_api import router as scribe_router  # noqa: E402
 
 app.include_router(scribe_router)
+
+# Apollo brand -> ingredients -> WHO ATC code, with the doctor's selection (/apollo)
+from apollo_api import router as apollo_router  # noqa: E402
+
+app.include_router(apollo_router)

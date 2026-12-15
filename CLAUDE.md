@@ -20,6 +20,9 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
 - `bash scripts/export_snapshot.sh`: plain-SQL copy of the DB (backups/arpa_pro_snapshot.sql.gz) for testing elsewhere.
 - `bash scripts/restart_server.sh`: stop whatever is on the port, then start fresh.
 - `bash scripts/start_scribe.sh`: start the server and print the tablet URL.
+- `.venv/bin/python scripts/map_apollo_to_atc.py`: map every Apollo brand to WHO ATC codes
+  (data_sources/apollo/apollo_atc_mapping.csv) and list the ingredients with no code.
+- `.venv/bin/python scripts/test_apollo_atc.py`: 24 checks for the Apollo -> ATC mapper. Run after changing apollo_atc.py.
 - `.venv/bin/python scripts/test_clinical_rules.py`: 46 clinical regression checks. Run after ANY change to
   app.py, salt_forms.py or the registries.
 
@@ -31,6 +34,10 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
   -> DB candidates), `POST /api/scribe/match` (typed text), `GET /scribe` (UI).
 - `static/scribe.html`: Android tablet UI (pen input, confirm chips, patient panel, results tabs).
 - `static/index.html`: older desktop UI.
+- `apollo_atc.py` + `apollo_api.py` + `static/apollo.html` (at /apollo): brand -> ingredients
+  (data_sources/apollo/apollo_medicines.csv) -> WHO ATC (data_sources/apollo/Final_arpa_database.xlsx,
+  sheet Details). Never auto-accepts: the doctor picks the brand, and picks the ATC code wherever more
+  than one fits. Codes tied to another route (S01 eye code for a tablet) are never offered.
 - `database/*.sql`: schema. `create_database.py` applies all six files in order.
 - `importers/`: data loaders (NRCeS CDCI, WHO ATC/DDD, ChEMBL, Scheife DDI, ICH M12, NICE NG5, Phase 6 registries).
 
