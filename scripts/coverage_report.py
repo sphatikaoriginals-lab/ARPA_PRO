@@ -31,16 +31,22 @@ import config  # noqa: E402
 # ingredient. A table that is missing is reported as missing, never as zero:
 # "no rows" and "no table" mean very different things when you are deciding
 # what to work on.
-CHECKS: list[tuple[str, str, str]] = [
-    ("Drug interactions (DDI)",        "ddi_evidence_rules",               "ingredient_a_id"),
-    ("NICE NG5 review rules",          "nice_review_rules",                "ingredient_id"),
-    ("Enzyme / transporter (PK)",      "ingredient_pk_mechanisms",         "ingredient_id"),
-    ("Molecular targets (PD)",         "ingredient_target_actions",        "ingredient_id"),
-    ("NRCeS clinical profile",         "ingredient_clinical_metadata",     "ingredient_id"),
-    ("Organ toxicity",                 "ingredient_organ_toxicity",        "ingredient_id"),
-    ("Kidney (eGFR) thresholds",       "ingredient_renal_thresholds",      "ingredient_id"),
-    ("QT / serotonin",                 "ingredient_qt_serotonin_registry", "ingredient_id"),
-    ("Pregnancy / lactation",          "ingredient_pregnancy_risks",       "ingredient_id"),
+# kind "ingredient": one row per ingredient, count distinct ingredient_id.
+# kind "pair":        ddi_evidence_rules, which links two ingredients.
+# kind "rules":       nice_review_rules fires on ATC prefixes through a JSONB
+#                     trigger_config, not on an ingredient id, so "ingredients
+#                     covered" is not a meaningful number for it. Counting its
+#                     rules instead is honest; inventing a percentage would not be.
+CHECKS: list[tuple[str, str, str, str]] = [
+    ("Drug interactions (DDI)",   "ddi_evidence_rules",               "pair",       ""),
+    ("NICE NG5 review rules",     "nice_review_rules",                "rules",      ""),
+    ("Enzyme / transporter (PK)", "ingredient_pk_mechanisms",         "ingredient", "ingredient_id"),
+    ("Molecular targets (PD)",    "ingredient_target_actions",        "ingredient", "ingredient_id"),
+    ("NRCeS clinical profile",    "ingredient_clinical_metadata",     "ingredient", "ingredient_id"),
+    ("Organ toxicity",            "ingredient_organ_toxicity",        "ingredient", "ingredient_id"),
+    ("Kidney (eGFR) thresholds",  "ingredient_renal_thresholds",      "ingredient", "ingredient_id"),
+    ("QT / serotonin",            "ingredient_qt_serotonin_registry", "ingredient", "ingredient_id"),
+    ("Pregnancy / lactation",     "ingredient_pregnancy_risks",       "ingredient", "ingredient_id"),
 ]
 
 ATC_GROUPS = {
@@ -61,6 +67,21 @@ def table_exists(cur: psycopg.Cursor, table: str) -> bool:
     cur.execute("SELECT to_regclass(%s) IS NOT NULL", (table,))
     row = cur.fetchone()
     return bool(row and row[0])
+
+
+def column_exists(cur: psycopg.Cursor, table: str, column: str) -> bool:
+    """Checked before building any SQL with the name, so a schema change is
+    reported in one clear line instead of a traceback from inside psycopg."""
+    cur.execute(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_name = %s AND column_name = %s
+        )
+        """,
+        (table, column),
+    )
+    return bool(cur.fetchone()[0])
 
 
 def bar(pct: float, width: int = 28) -> str:
@@ -111,20 +132,37 @@ def main() -> int:
             print(f"\n{BLD}Coverage by check{RST}  "
                   f"{DIM}(ingredients with at least one row){RST}\n")
 
-            for label, table, col in CHECKS:
+            for label, table, kind, col in CHECKS:
                 if not table_exists(cur, table):
                     print(f"  {RED}MISSING TABLE{RST}  {label}  {DIM}({table}){RST}")
                     out_rows.append({"check": label, "table": table, "status": "missing table",
                                      "covered": 0, "total": total, "percent": 0})
                     continue
-                if col == "ingredient_a_id":
+
+                if kind == "rules":
+                    cur.execute(f"SELECT COUNT(*) FROM {table}")  # noqa: S608
+                    n = cur.fetchone()[0] or 0
+                    print(f"  {DIM}{'(not per ingredient)':<28}{RST}    -     {n:5,}  {label}")
+                    out_rows.append({"check": label, "table": table, "status": "rule count",
+                                     "covered": n, "total": "", "percent": ""})
+                    continue
+
+                if kind == "pair":
                     cur.execute(
                         "SELECT COUNT(DISTINCT i) FROM ("
                         "  SELECT ingredient_a_id AS i FROM ddi_evidence_rules"
                         "  UNION SELECT ingredient_b_id FROM ddi_evidence_rules) u"
                     )
                 else:
+                    if not column_exists(cur, table, col):
+                        print(f"  {RED}NO COLUMN{RST}      {label}  "
+                              f"{DIM}({table}.{col} does not exist){RST}")
+                        out_rows.append({"check": label, "table": table,
+                                         "status": f"missing column {col}",
+                                         "covered": 0, "total": total, "percent": 0})
+                        continue
                     cur.execute(f"SELECT COUNT(DISTINCT {col}) FROM {table}")  # noqa: S608
+
                 covered = cur.fetchone()[0] or 0
                 pct = covered / total * 100 if total else 0.0
                 print(f"  {bar(pct)} {pct:5.1f}%  {covered:5,}  {label}")

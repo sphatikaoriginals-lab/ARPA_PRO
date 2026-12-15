@@ -221,6 +221,17 @@ function safetyPanel() {
   if (a.overall_risk === "NOT_ASSESSED")
     warn += `<div class="warnbox"><b>Not assessed.</b> Nothing could be resolved, so no check ran.</div>`;
 
+  // A patient-context gap is worth saying on every tab, not only the Organs
+  // one: the prescriber entered an eGFR and is entitled to know which of these
+  // drugs that eGFR was actually used against.
+  const c0 = a.coverage || {};
+  const ctxGaps = (c0.no_renal_record || []).length + (c0.no_qt_serotonin_record || []).length
+                + (c0.no_pregnancy_record || []).length;
+  if (ctxGaps && S.tab !== "organs")
+    warn += `<div class="warnbox"><b>Patient-specific checks are incomplete.</b>
+      Some of these medicines have no kidney, QT or pregnancy record in ARPA.
+      Open the Organs tab to see which.</div>`;
+
   let body = "";
   if (S.tab === "inter") {
     const list = a.ddi_alerts || [];
@@ -250,6 +261,23 @@ function safetyPanel() {
       <span>${esc(t)}</span></div><div class="a-body">${items.map((i) =>
         esc(i.clinical_management || i.guidance || i.generic_name || "")).join("<br>")}</div></div>` : "").join("")
       || `<div class="empty">No organ-specific rule matched.</div>`;
+
+    // The registries are thin: at the last count 33 of 4,840 ingredients had a
+    // kidney threshold, 52 a QT entry, 39 a pregnancy record. So for most drugs
+    // "no alert" means ARPA HAS NOTHING ON FILE, not that the drug is fine --
+    // and this panel sits next to a header showing the patient's eGFR, which
+    // makes the silence read as reassurance. Name the drugs that were not
+    // checked, every time.
+    const cov = a.coverage || {};
+    const gapLists = [
+      ["kidney dose rule", cov.no_renal_record],
+      ["QT / serotonin entry", cov.no_qt_serotonin_record],
+      ["pregnancy record", cov.no_pregnancy_record],
+    ].filter(([, list]) => (list || []).length);
+    body += gapLists.map(([what, list]) => `<div class="warnbox">
+      <b>No ${esc(what)} on file for:</b> ${esc(list.join(", "))}.
+      These drugs were <b>not</b> checked for this. Absence of an alert is not a safety finding.
+    </div>`).join("");
 
   } else {
     const t = (a.summary || {});
