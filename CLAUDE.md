@@ -22,7 +22,12 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
 - `bash scripts/start_scribe.sh`: start the server and print the tablet URL.
 - `.venv/bin/python scripts/map_apollo_to_atc.py`: map every Apollo brand to WHO ATC codes
   (data_sources/apollo/apollo_atc_mapping.csv) and list the ingredients with no code.
-- `.venv/bin/python scripts/test_apollo_atc.py`: 24 checks for the Apollo -> ATC mapper. Run after changing apollo_atc.py.
+- `.venv/bin/python importers/import_apollo_brands.py [--dry-run]`: load Apollo brands (product_id 'APL…')
+  into drug_products/product_ingredients so the MAIN page and the audit use them. Strength from the xlsx
+  when exact, else Apollo (basis column says which). A brand with any salt not in ARPA is NOT loaded
+  (skip list: data_sources/apollo/apollo_import_skipped.csv). Re-runnable; take a pg_dump first.
+  Loaded 172,671 brands on 2026-12-17 (backup: backups/arpa_pro-before-apollo-20261217-113330.dump).
+- `.venv/bin/python scripts/test_apollo_atc.py`: 59 checks for the Apollo -> ATC mapper. Run after changing apollo_atc.py.
 - `.venv/bin/python scripts/test_clinical_rules.py`: 46 clinical regression checks. Run after ANY change to
   app.py, salt_forms.py or the registries.
 
@@ -34,10 +39,18 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
   -> DB candidates), `POST /api/scribe/match` (typed text), `GET /scribe` (UI).
 - `static/scribe.html`: Android tablet UI (pen input, confirm chips, patient panel, results tabs).
 - `static/index.html`: older desktop UI.
-- `apollo_atc.py` + `apollo_api.py` + `static/apollo.html` (at /apollo): brand -> ingredients
+- `apollo_atc.py` + `apollo_api.py` + `static/apollo.html` (at /apollo): the page shows each brand's
+  exact ingredients with strength (mg, mcg, IU, % w/w, mg/5 ml). Values come from the xlsx when it has an
+  exact formulation (same ingredients, same strength of each, same route; each value checked to sit next
+  to ITS ingredient in the title; combination rows with an unrecognised ingredient are never used),
+  otherwise from Apollo, labelled `source` "xlsx" / "apollo" / "none". ATC is not shown on the page.
+  Older ATC notes: brand -> ingredients
   (data_sources/apollo/apollo_medicines.csv) -> WHO ATC (data_sources/apollo/Final_arpa_database.xlsx,
   sheet Details). Never auto-accepts: the doctor picks the brand, and picks the ATC code wherever more
   than one fits. Codes tied to another route (S01 eye code for a tablet) are never offered.
+  Fallback: an ingredient the sheet lacks (or has only for another route) gets its code from the full
+  WHO list in Postgres (who_atc_codes + who_atc_ddd routes), marked source "who_atc" in the API and UI.
+  If the database cannot be read, `fallback_error` says so in every result; no code is invented.
 - `database/*.sql`: schema. `create_database.py` applies all six files in order.
 - `importers/`: data loaders (NRCeS CDCI, WHO ATC/DDD, ChEMBL, Scheife DDI, ICH M12, NICE NG5, Phase 6 registries).
 

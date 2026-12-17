@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0f3d3e">
-<title>ARPA · Brand to ATC</title>
+<title>ARPA · Brand to ingredients</title>
 <style>
   :root{
     --ink:#0f1f24; --muted:#5b6b70; --line:#d9e1e3; --bg:#eef2f2; --card:#fff;
@@ -53,10 +53,16 @@
   .confirm{margin-top:14px;width:100%;min-height:52px;border:0;border-radius:12px;background:var(--ok);color:#fff;font-weight:700;font-size:17px}
   .empty{color:var(--muted);font-size:15px}
   .err{color:var(--high);font-size:14px;margin-top:6px;min-height:1em}
+  .ingtab{width:100%;border-collapse:collapse;margin-top:10px;font-size:16px}
+  .ingtab th{text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);border-bottom:2px solid var(--line);padding:6px 8px}
+  .ingtab td{border-bottom:1px solid var(--line);padding:9px 8px;vertical-align:top}
+  .ingtab .amt{font:700 17px ui-monospace,Menlo,monospace;color:var(--ok);white-space:nowrap}
+  .ingtab .amt.none{color:var(--high)}
+  .why{display:block;font-size:13px;color:var(--muted);font-weight:400}
 </style>
 </head>
 <body>
-<header><div class="logo">ARPA</div><div class="sub">Brand → ingredients → WHO ATC code · the doctor confirms every step</div></header>
+<header><div class="logo">ARPA</div><div class="sub">Brand → exact ingredients and strength · the doctor confirms every step</div></header>
 <main>
   <section class="panel" aria-label="Find medicine">
     <h2>1 · Medicine name</h2>
@@ -68,8 +74,8 @@
     <div id="msg"></div>
     <div class="choices" id="choices"></div>
   </section>
-  <section class="panel" aria-label="ATC code">
-    <h2>2 · Ingredients and ATC code</h2>
+  <section class="panel" aria-label="Ingredients">
+    <h2>2 · Ingredients and strength</h2>
     <div id="detail"><p class="empty">Select a medicine on the left.</p></div>
   </section>
 </main>
@@ -94,13 +100,13 @@ const MATCH = {
   spelling_corrected: ["warn", "Close spelling: check"],
   strength_not_found: ["high", "Strength NOT found"],
 };
-const STATUS = {
-  MATCHED:         ["ok",   "ATC found"],
-  NEEDS_SELECTION: ["warn", "ATC: doctor must choose"],
-  PARTIAL:         ["high", "Some ingredients have no ATC"],
-  NO_INGREDIENTS:  ["high", "No ingredients listed"],
+const SOURCE = {
+  xlsx:   ["ok",   "Values from ARPA xlsx"],
+  apollo: ["warn", "Values from Apollo list"],
+  none:   ["high", "No ingredients listed"],
 };
 const tag = ([cls, text]) => `<span class="tag ${cls}">${esc(text)}</span>`;
+const summary = (ing) => ing.items.map((x) => x.name + (x.text ? " " + x.text : "")).join(" + ");
 
 async function search(q) {
   const my = ++seq;
@@ -119,9 +125,8 @@ async function search(q) {
     $("choices").innerHTML = r.choices.map((c, i) => `
       <button type="button" class="choice" data-i="${i}">
         <b>${esc(c.drug_name)}</b>
-        <span class="ing">${esc(c.active_ingredient || "No ingredients listed")}${c.dosage_form ? " · " + esc(c.dosage_form) : ""}</span>
-        <span class="tags">${tag(MATCH[c.match] || ["", c.match])}${tag(STATUS[c.atc.status] || ["", c.atc.status])}
-          ${c.atc.atc_codes.map((x) => `<span class="tag">${esc(x)}</span>`).join("")}</span>
+        <span class="ing">${esc(summary(c.ingredients) || "No ingredients listed")}${c.dosage_form ? " · " + esc(c.dosage_form) : ""}</span>
+        <span class="tags">${tag(MATCH[c.match] || ["", c.match])}${tag(SOURCE[c.ingredients.source] || ["", c.ingredients.source])}</span>
       </button>`).join("");
     [...$("choices").children].forEach((b) => b.addEventListener("click", () => {
       [...$("choices").children].forEach((x) => x.classList.remove("sel"));
@@ -137,47 +142,35 @@ async function search(q) {
 
 function showDetail(p) {
   current = p;
-  const a = p.atc;
+  const ing = p.ingredients;
   const head = `<div><b style="font-size:18px">${esc(p.drug_name)}</b>
-    <div class="msg">${esc(p.active_ingredient || "")}${p.dosage_form ? " · " + esc(p.dosage_form) : ""}${a.route ? " · route: " + esc(a.route) : ""}</div></div>`;
-  const stripCls = {MATCHED: "ok", NEEDS_SELECTION: "warn", PARTIAL: "alert", NO_INGREDIENTS: "alert"}[a.status] || "warn";
-  const comps = a.components.map((c, i) => {
-    if (c.status === "MATCHED") {
-      return `<div class="comp"><h3>${esc(c.ingredient)}</h3>
-        <div class="code-big">${esc(c.atc)}</div>
-        <div class="msg">${esc(c.options[0] && c.options[0].example ? "Sheet row: " + c.options[0].example : "")} · matched by ${esc(c.basis)}</div></div>`;
-    }
-    if (c.status === "CHOOSE") {
-      return `<div class="comp choose"><h3>${esc(c.ingredient)} · choose one</h3><div class="msg">${esc(c.message)}</div>
-        ${c.options.map((o) => `<label class="opt"><input type="radio" name="c${i}" value="${esc(o.atc)}">
-          <span><span class="code">${esc(o.atc)}</span> · ${esc(o.form_group || "")}
-          <span class="why">${esc(o.example)}${o.why ? " — " + esc(o.why) : ""}</span></span></label>`).join("")}</div>`;
-    }
-    return `<div class="comp bad"><h3>${esc(c.ingredient)} · no ATC code</h3><div class="msg">${esc(c.message)}</div></div>`;
-  }).join("");
-  $("detail").innerHTML = head + `<div class="strip ${stripCls}">${esc(a.message)}</div>` + comps +
+    <div class="msg">${p.dosage_form ? esc(p.dosage_form) : "Form not given"}</div></div>`;
+  const stripCls = (ing.unit_conflict && ing.unit_conflict.length) ? "alert" : ({xlsx: "ok", apollo: "warn", none: "alert"}[ing.source] || "warn");
+  let body = "";
+  if (ing.items.length) {
+    body = `<table class="ingtab"><thead><tr><th>Ingredient</th><th>Strength</th></tr></thead><tbody>` +
+      ing.items.map((x) => `<tr><td>${esc(x.name)}${x.standard_name && x.standard_name.toLowerCase() !== x.name.toLowerCase()
+          ? `<span class="why">Standard (WHO) name: ${esc(x.standard_name)}</span>` : ""}</td>
+        <td class="${x.text ? "amt" : "amt none"}">${esc(x.text || "Not given")}${x.unit_from_xlsx_only
+          ? `<span class="why">Unit from the xlsx; Apollo gives none</span>` : ""}</td></tr>`).join("") +
+      `</tbody></table>`;
+    if (ing.formulation) body += `<div class="msg" style="margin-top:8px">xlsx formulation: ${esc(ing.formulation)}${ing.form_group ? " (" + esc(ing.form_group) + ")" : ""}</div>`;
+    if (ing.also_listed_as && ing.also_listed_as.length) body += `<div class="msg">Same values also listed as: ${esc(ing.also_listed_as.join("; "))}</div>`;
+    if (ing.items.some((x) => !x.text)) body += `<div class="strip alert">Strength not given for: ${esc(ing.items.filter((x) => !x.text).map((x) => x.name).join(", "))}.</div>`;
+  }
+  $("detail").innerHTML = head + `<div class="strip ${stripCls}">${esc(ing.message)}</div>` + body +
     `<button class="confirm" id="ok" type="button">Confirm this medicine</button><div class="err" id="cerr"></div><div id="done"></div>`;
-  $("detail").querySelectorAll("input[type=radio]").forEach((x) => x.addEventListener("change", () => { $("cerr").textContent = ""; }));
   $("ok").addEventListener("click", confirmPick);
 }
 
 async function confirmPick() {
   const p = current; if (!p) return;
-  const selections = {};
-  const unchosen = [];
-  p.atc.components.forEach((c, i) => {
-    if (c.status !== "CHOOSE") return;
-    const r = $("detail").querySelector(`input[name="c${i}"]:checked`);
-    if (r) selections[i] = r.value; else unchosen.push(c.ingredient);
-  });
-  if (unchosen.length) { $("cerr").textContent = "Choose an ATC code for: " + unchosen.join(", "); return; }
   $("cerr").textContent = "";
   try {
     const r = await api("/api/apollo/confirm", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({product_id: p.product_id, selections})});
-    const miss = r.missing.length
-      ? `<div class="strip alert">No ATC code for: ${esc(r.missing.join(", "))}. Checks that need these codes will NOT run for them.</div>` : "";
-    $("done").innerHTML = `<div class="strip ok">Confirmed: <b>${esc(r.drug_name)}</b> → ${r.atc_codes.map((x) => `<span class="code-big" style="font-size:16px">${esc(x)}</span>`).join(" + ") || "no code"}</div>` + miss;
+      body: JSON.stringify({product_id: p.product_id, selections: {}})});
+    const src = r.ingredients.source === "xlsx" ? "ARPA xlsx" : r.ingredients.source === "apollo" ? "Apollo list" : "no source";
+    $("done").innerHTML = `<div class="strip ok">Confirmed: <b>${esc(r.drug_name)}</b> = ${esc(summary(r.ingredients) || "no ingredients")} <span class="why">(values from ${esc(src)})</span></div>`;
   } catch (e) {
     $("cerr").textContent = e.message;
   }
