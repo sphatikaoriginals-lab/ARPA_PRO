@@ -37,9 +37,11 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
   active moiety; never merges two different molecules. Applied in `get_product_composition`.
 - `scribe_api.py`: stylus pad API. `POST /api/scribe/recognize` (PNG of one line -> Gemini readings
   -> DB candidates), `POST /api/scribe/match` (typed text), `GET /scribe` (UI).
-- `static/scribe.html`: Android tablet UI (pen input, confirm chips, patient panel, results tabs).
-- `static/index.html`: older desktop UI.
-- `apollo_atc.py` + `apollo_api.py` + `static/apollo.html` (at /apollo): the page shows each brand's
+- `static/index.html`: THE ONLY page. Screens: Dashboard, Patient, Medications, Safety Analysis, Reports,
+  Ingredients (#ingredients, was apollo.html), Scribe Pad (#scribe, was scribe.html), Rx Pad (#rxpad, was
+  pad.html + pad.js). Each folded-in screen keeps its CSS scoped under `#screen-<name> .<prefix>-root`, its
+  ids prefixed (ing-, sc-, pad-) and its JS in its own function scope. /apollo, /scribe and /pad redirect.
+- `apollo_atc.py` + `apollo_api.py` + the Ingredients screen (/#ingredients): the page shows each brand's
   exact ingredients with strength (mg, mcg, IU, % w/w, mg/5 ml). Values come from the xlsx when it has an
   exact formulation (same ingredients, same strength of each, same route; each value checked to sit next
   to ITS ingredient in the title; combination rows with an unrecognised ingredient are never used),
@@ -64,7 +66,7 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
 - Read registries through `fetch_registry_rows` so a rule stored on one salt reaches the other salts.
 - If any medicine is unresolved or any check could not run, say so loudly in the response and UI.
 - Never swallow exceptions silently in clinical paths. Log them and surface them.
-- Escape all DB/API text before putting it into HTML (`esc()` in scribe.html).
+- Escape all DB/API text before putting it into HTML (`esc()` in index.html).
 - Keep `app.py.bak-2026-12-14` until the scribe changes are verified.
 
 ## Known open issues (fix in this order)
@@ -94,9 +96,8 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
    from a cited source and a clinician's review.
 
 ## UI
-`static/index.html` is THE user interface and its layout must stay as it is — change it only where a
-clinical-safety message has to reach the prescriber, in the existing `alert-strip` / `warn-strip` style.
-`static/scribe.html` (at /scribe) is the separate stylus-pad prototype.
+`static/index.html` is THE user interface and the only page (decided 2026-12-17: everything in one place).
+Keep its existing screens' layout as it is; new tools are added as new screens in the sidebar.
 
 ## Conventions
 - Talk to the user in Hinglish, plain words.

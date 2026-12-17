@@ -2,7 +2,7 @@
 ARPA Scribe - stylus prescription pad API (Android tablet demo).
 
 Endpoints
-  GET  /scribe                  -> tablet UI (static/scribe.html)
+  GET  /scribe                  -> redirect to the Scribe screen of the main page (/#scribe)
   POST /api/scribe/recognize    -> one handwritten line (PNG) -> medicine candidates
   POST /api/scribe/match        -> typed text (e.g. from Gboard / S Pen handwriting) -> candidates
 
@@ -22,7 +22,7 @@ import time
 
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 import config
@@ -307,22 +307,14 @@ def _match_readings(readings: list[str], limit: int = 4) -> list[dict]:
 
 @router.get("/scribe", include_in_schema=False)
 def serve_scribe():
-    from app import STATIC_DIR
-    page = STATIC_DIR / "scribe.html"
-    if not page.exists():
-        raise HTTPException(status_code=404, detail="static/scribe.html not found")
-    return FileResponse(page)
+    """The Scribe pad now lives inside the main page (static/index.html)."""
+    return RedirectResponse("/#scribe", status_code=307)
 
 
 @router.get("/pad", include_in_schema=False)
 def serve_pad():
-    """The new prescribing pad. scribe.html stays untouched at /scribe so the
-    working demo keeps working while this one is being tried out."""
-    from app import STATIC_DIR
-    page = STATIC_DIR / "pad.html"
-    if not page.exists():
-        raise HTTPException(status_code=404, detail="static/pad.html not found")
-    return FileResponse(page)
+    """The Rx pad now lives inside the main page (static/index.html)."""
+    return RedirectResponse("/#rxpad", status_code=307)
 
 
 @router.post("/api/scribe/recognize")

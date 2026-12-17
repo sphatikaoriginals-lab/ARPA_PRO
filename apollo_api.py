@@ -2,7 +2,7 @@
 Apollo brand -> ATC lookup API, with the doctor's selection.
 
 Endpoints
-  GET  /apollo                     -> selection page (static/apollo.html)
+  GET  /apollo                     -> redirect to the Ingredients screen of the main page
   GET  /api/apollo/search?q=...    -> brand choices, each with its ATC resolution
   GET  /api/apollo/product/{id}    -> one product with its ATC resolution
   POST /api/apollo/confirm         -> the doctor's pick (+ ATC choice where needed)
@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from apollo_atc import Catalogue, get_catalogue
@@ -45,11 +45,8 @@ class ConfirmRequest(BaseModel):
 
 @router.get("/apollo", include_in_schema=False)
 def serve_apollo_page():
-    from app import STATIC_DIR
-    page = STATIC_DIR / "apollo.html"
-    if not page.exists():
-        raise HTTPException(status_code=404, detail="static/apollo.html not found")
-    return FileResponse(page)
+    """The Ingredients page now lives inside the main page (static/index.html)."""
+    return RedirectResponse("/#ingredients", status_code=307)
 
 
 @router.get("/api/apollo/search")

@@ -415,6 +415,312 @@
       .report-sheet { border: none !important; box-shadow: none !important; padding: 0 !important; background: #FFF !important; color: #111827 !important; }
       .card, .row-item, .organ-card { background: #FFF !important; border: 1px solid #CBD5E1 !important; break-inside: avoid; }
     }
+
+    /* ===== Screens folded in from the separate pages ===== */
+    #screen-ingredients .ing-root, #screen-scribe .sc-root, #screen-rxpad .pad-root {
+      border-radius: 14px; overflow: hidden; color-scheme: light; }
+    #screen-scribe .sc-root { height: calc(100vh - 150px); min-height: 640px; }
+    #screen-rxpad .pad-root { min-height: calc(100vh - 150px); }
+    #screen-scribe .sc-root #sc-results { z-index: 400; }
+    #screen-scribe .sc-root .pt label { min-width: 0; }
+    #screen-scribe .sc-root .pt input, #screen-scribe .sc-root .pt select { min-width: 0; width: 100%; }
+/* ===== Ingredients (apollo.html) ===== */
+#screen-ingredients .ing-root{
+    --ink:#0f1f24; --muted:#5b6b70; --line:#d9e1e3; --bg:#eef2f2; --card:#fff;
+    --brand:#0f3d3e; --brand2:#1f6f6a; --ok:#1f7a4d; --okbg:#e8f4ef; --warn:#8a5200; --warnbg:#fff4e0;
+    --high:#b0281a; --highbg:#fdecea; --r:14px;
+  }
+#screen-ingredients .ing-root, #screen-ingredients .ing-root *{box-sizing:border-box}
+#screen-ingredients .ing-root{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif}
+#screen-ingredients .ing-root button{font:inherit;cursor:pointer}
+#screen-ingredients .ing-root header{display:flex;align-items:center;gap:12px;padding:10px 18px;background:var(--brand);color:#fff}
+#screen-ingredients .ing-root header .logo{font-weight:800;letter-spacing:.06em;font-size:20px}
+#screen-ingredients .ing-root header .sub{opacity:.85;font-size:14px}
+#screen-ingredients .ing-root main{max-width:1100px;margin:0 auto;padding:16px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+@media (max-width:860px){#screen-ingredients .ing-root main{grid-template-columns:1fr}}
+#screen-ingredients .ing-root .panel{background:var(--card);border-radius:var(--r);box-shadow:0 1px 3px rgba(0,0,0,.08);padding:14px 16px}
+#screen-ingredients .ing-root .panel h2{margin:0 0 10px;font-size:14px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+#screen-ingredients .ing-root .search{display:flex;gap:8px}
+#screen-ingredients .ing-root .search input{flex:1;font-size:20px;padding:10px 12px;border:2px solid var(--brand2);border-radius:10px;min-height:52px}
+#screen-ingredients .ing-root .search button{min-width:96px;border:0;border-radius:10px;background:var(--brand);color:#fff;font-weight:700}
+#screen-ingredients .ing-root .strip{margin:10px 0 0;padding:10px 12px;border-radius:10px;font-size:15px}
+#screen-ingredients .ing-root .strip.info{background:#eef5f5;color:var(--brand)}
+#screen-ingredients .ing-root .strip.warn{background:var(--warnbg);color:var(--warn);border:1px solid #f0c98a}
+#screen-ingredients .ing-root .strip.alert{background:var(--highbg);color:var(--high);border:1px solid #f3b5ad;font-weight:600}
+#screen-ingredients .ing-root .strip.ok{background:var(--okbg);color:var(--ok);border:1px solid #bfe0cf}
+#screen-ingredients .ing-root .choices{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+#screen-ingredients .ing-root .choice{display:block;width:100%;text-align:left;border:1px solid var(--line);background:#fff;border-radius:12px;padding:10px 12px;min-height:56px}
+#screen-ingredients .ing-root .choice:hover{border-color:var(--brand2)}
+#screen-ingredients .ing-root .choice.sel{border:2px solid var(--brand2);background:#f3faf8}
+#screen-ingredients .ing-root .choice b{font-size:17px}
+#screen-ingredients .ing-root .choice .ing{display:block;color:var(--muted);font-size:13px;margin-top:2px;word-break:break-word}
+#screen-ingredients .ing-root .tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+#screen-ingredients .ing-root .tag{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+#screen-ingredients .ing-root .tag.ok{background:var(--okbg);color:var(--ok);border-color:#bfe0cf}
+#screen-ingredients .ing-root .tag.warn{background:var(--warnbg);color:var(--warn);border-color:#f0c98a}
+#screen-ingredients .ing-root .tag.high{background:var(--highbg);color:var(--high);border-color:#f3b5ad}
+#screen-ingredients .ing-root .comp{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:10px}
+#screen-ingredients .ing-root .comp.bad{border-color:#f3b5ad;background:var(--highbg)}
+#screen-ingredients .ing-root .comp.choose{border-color:#f0c98a;background:var(--warnbg)}
+#screen-ingredients .ing-root .comp h3{margin:0 0 4px;font-size:16px}
+#screen-ingredients .ing-root .comp .msg{font-size:14px;color:var(--muted)}
+#screen-ingredients .ing-root .opt{display:flex;gap:10px;align-items:flex-start;padding:8px;border-radius:10px;margin-top:6px;background:#fff;border:1px solid var(--line);cursor:pointer}
+#screen-ingredients .ing-root .opt input{width:22px;height:22px;margin-top:2px;flex:none}
+#screen-ingredients .ing-root .opt .code{font-weight:800;font-family:ui-monospace,Menlo,monospace}
+#screen-ingredients .ing-root .opt .why{display:block;font-size:13px;color:var(--muted)}
+#screen-ingredients .ing-root .code-big{font:800 20px ui-monospace,Menlo,monospace;color:var(--ok)}
+#screen-ingredients .ing-root .confirm{margin-top:14px;width:100%;min-height:52px;border:0;border-radius:12px;background:var(--ok);color:#fff;font-weight:700;font-size:17px}
+#screen-ingredients .ing-root .empty{color:var(--muted);font-size:15px}
+#screen-ingredients .ing-root .err{color:var(--high);font-size:14px;margin-top:6px;min-height:1em}
+#screen-ingredients .ing-root .ingtab{width:100%;border-collapse:collapse;margin-top:10px;font-size:16px}
+#screen-ingredients .ing-root .ingtab th{text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);border-bottom:2px solid var(--line);padding:6px 8px}
+#screen-ingredients .ing-root .ingtab td{border-bottom:1px solid var(--line);padding:9px 8px;vertical-align:top}
+#screen-ingredients .ing-root .ingtab .amt{font:700 17px ui-monospace,Menlo,monospace;color:var(--ok);white-space:nowrap}
+#screen-ingredients .ing-root .ingtab .amt.none{color:var(--high)}
+#screen-ingredients .ing-root .why{display:block;font-size:13px;color:var(--muted);font-weight:400}
+/* ===== Scribe Pad (scribe.html) ===== */
+#screen-scribe .sc-root{
+    --ink:#0f1f24; --muted:#5b6b70; --line:#d9e1e3; --paper:#fffdf8; --bg:#eef2f2;
+    --brand:#0f3d3e; --brand2:#1f6f6a; --ok:#1f7a4d; --warn:#b26a00; --high:#c0392b; --crit:#7b1020;
+    --card:#ffffff; --r:14px;
+  }
+#screen-scribe .sc-root, #screen-scribe .sc-root *{box-sizing:border-box}
+#screen-scribe .sc-root{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;-webkit-tap-highlight-color:transparent}
+#screen-scribe .sc-root button{font:inherit;cursor:pointer}
+#screen-scribe .sc-root header{display:flex;align-items:center;gap:12px;padding:10px 18px;background:var(--brand);color:#fff}
+#screen-scribe .sc-root header .logo{font-weight:800;letter-spacing:.06em;font-size:20px}
+#screen-scribe .sc-root header .sub{opacity:.8;font-size:14px}
+#screen-scribe .sc-root header .sp{flex:1}
+#screen-scribe .sc-root header .status{font-size:13px;opacity:.9}
+#screen-scribe .sc-root main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:16px;padding:16px;height:calc(100% - 52px)}
+@media (max-width:900px){#screen-scribe .sc-root main{grid-template-columns:1fr;height:auto}}
+#screen-scribe .sc-root .panel{background:var(--card);border-radius:var(--r);box-shadow:0 1px 3px rgba(0,0,0,.08);display:flex;flex-direction:column;min-height:0}
+#screen-scribe .sc-root .panel h2{margin:0;font-size:15px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:14px 16px 6px}
+#screen-scribe .sc-root .pad{background:var(--paper);overflow:auto;padding:4px 14px 14px}
+#screen-scribe .sc-root .rx{font:italic 700 34px Georgia,serif;color:var(--brand);padding:6px 4px 0}
+#screen-scribe .sc-root .row{border-bottom:2px solid var(--line);padding:6px 0 8px}
+#screen-scribe .sc-root .row-top{display:flex;align-items:center;gap:8px}
+#screen-scribe .sc-root .num{width:26px;color:var(--muted);font-weight:700;text-align:center;flex:none}
+#screen-scribe .sc-root .ink{flex:1;height:84px;touch-action:none;border-radius:10px;background:transparent;display:block}
+#screen-scribe .sc-root .row.locked .ink, #screen-scribe .sc-root .row.typing .ink{display:none}
+#screen-scribe .sc-root .tools{display:flex;gap:6px;flex:none}
+#screen-scribe .sc-root .ib{width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--ink);font-size:18px}
+#screen-scribe .sc-root .ib:active{background:var(--bg)}
+#screen-scribe .sc-root .typed{flex:1;display:none;height:56px;font-size:22px;padding:0 12px;border:2px solid var(--brand2);border-radius:10px}
+#screen-scribe .sc-root .row.typing .typed{display:block}
+#screen-scribe .sc-root .chosen{flex:1;display:none;padding:8px 10px;border-radius:10px;background:#e8f4ef;border:1px solid #bfe0cf}
+#screen-scribe .sc-root .row.locked .chosen{display:block}
+#screen-scribe .sc-root .chosen b{font-size:20px}
+#screen-scribe .sc-root .chosen .comp{color:var(--muted);font-size:14px}
+#screen-scribe .sc-root .cands{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 0 34px}
+#screen-scribe .sc-root .cand{border:1px solid var(--line);background:#fff;border-radius:12px;padding:8px 12px;text-align:left;max-width:100%;min-height:48px}
+#screen-scribe .sc-root .cand b{display:block;font-size:17px}
+#screen-scribe .sc-root .cand span{display:block;color:var(--muted);font-size:13px}
+#screen-scribe .sc-root .cand .score{float:right;margin-left:10px;font-size:12px;color:var(--brand2);font-weight:700}
+#screen-scribe .sc-root .cand.low{border-style:dashed;opacity:.85}
+#screen-scribe .sc-root .hint{margin:6px 0 0 34px;color:var(--muted);font-size:14px}
+#screen-scribe .sc-root .hint.err{color:var(--high)}
+#screen-scribe .sc-root .spinner{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--brand2);border-radius:50%;animation:sc-s .8s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes sc-s{to{transform:rotate(360deg)}}
+#screen-scribe .sc-root .side{overflow:auto}
+#screen-scribe .sc-root .pt{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:6px 16px 12px}
+#screen-scribe .sc-root .pt label{display:flex;flex-direction:column;font-size:13px;color:var(--muted);gap:4px}
+#screen-scribe .sc-root .pt input, #screen-scribe .sc-root .pt select{font-size:18px;padding:10px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);min-height:48px}
+#screen-scribe .sc-root .pt .full{grid-column:1/-1}
+#screen-scribe .sc-root .chk{flex-direction:row!important;align-items:center;gap:10px!important;font-size:16px!important;color:var(--ink)!important}
+#screen-scribe .sc-root .chk input{width:24px;height:24px;min-height:0}
+#screen-scribe .sc-root .go{margin:4px 16px 16px;padding:18px;border:0;border-radius:var(--r);background:var(--brand);color:#fff;font-size:20px;font-weight:700}
+#screen-scribe .sc-root .go:disabled{background:#9fb3b4}
+#screen-scribe .sc-root .note{padding:0 16px 14px;color:var(--muted);font-size:13px}
+#screen-scribe .sc-root #sc-results{position:fixed;inset:0;background:var(--bg);display:none;flex-direction:column;z-index:10}
+#screen-scribe .sc-root #sc-results.open{display:flex}
+#screen-scribe .sc-root .rhead{display:flex;align-items:center;gap:12px;padding:12px 18px;color:#fff}
+#screen-scribe .sc-root .rhead .big{font-size:26px;font-weight:800;letter-spacing:.04em}
+#screen-scribe .sc-root .rhead .sp{flex:1}
+#screen-scribe .sc-root .rhead button{background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.4);color:#fff;border-radius:10px;padding:10px 16px}
+#screen-scribe .sc-root .risk-NO_RULE_MATCHED, #screen-scribe .sc-root .risk-NOT_ASSESSED{background:#5b6472}
+#screen-scribe .sc-root .risk-MODERATE{background:var(--warn)}
+#screen-scribe .sc-root .risk-HIGH{background:var(--high)}
+#screen-scribe .sc-root .risk-CRITICAL{background:var(--crit)}
+#screen-scribe .sc-root .banner{margin:12px 18px 0;padding:12px 14px;border-radius:12px;background:#fff3e0;border:1px solid #f3c58a;color:#6b3d00;font-weight:600}
+#screen-scribe .sc-root .stats{display:flex;gap:10px;flex-wrap:wrap;padding:12px 18px 0}
+#screen-scribe .sc-root .stat{background:#fff;border-radius:12px;padding:10px 14px;min-width:120px}
+#screen-scribe .sc-root .stat b{display:block;font-size:24px}
+#screen-scribe .sc-root .stat span{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+#screen-scribe .sc-root .tabs{display:flex;gap:6px;overflow-x:auto;padding:12px 18px 0}
+#screen-scribe .sc-root .tab{border:0;background:#fff;border-radius:999px;padding:10px 16px;white-space:nowrap;color:var(--muted);font-weight:600}
+#screen-scribe .sc-root .tab.on{background:var(--brand);color:#fff}
+#screen-scribe .sc-root .tab i{font-style:normal;margin-left:6px;background:rgba(0,0,0,.12);border-radius:999px;padding:1px 8px;font-size:12px}
+#screen-scribe .sc-root .rbody{flex:1;overflow:auto;padding:12px 18px 24px}
+#screen-scribe .sc-root .card{background:#fff;border-radius:12px;padding:12px 14px;margin-bottom:10px;border-left:6px solid var(--line)}
+#screen-scribe .sc-root .card h3{margin:0 0 4px;font-size:18px}
+#screen-scribe .sc-root .card .meta{font-size:13px;color:var(--muted);margin-bottom:6px}
+#screen-scribe .sc-root .card p{margin:4px 0}
+#screen-scribe .sc-root .sev{display:inline-block;font-size:12px;font-weight:800;padding:2px 8px;border-radius:6px;color:#fff;margin-right:6px;vertical-align:2px}
+#screen-scribe .sc-root .s-Contraindicated, #screen-scribe .sc-root .s-CRITICAL{background:var(--crit)}
+#screen-scribe .sc-root .s-Major, #screen-scribe .sc-root .s-High, #screen-scribe .sc-root .s-HIGH{background:var(--high)}
+#screen-scribe .sc-root .s-Moderate, #screen-scribe .sc-root .s-MODERATE{background:var(--warn)}
+#screen-scribe .sc-root .s-Minor, #screen-scribe .sc-root .s-Low, #screen-scribe .sc-root .s-LOW, #screen-scribe .sc-root .s-Advisory{background:var(--brand2)}
+#screen-scribe .sc-root .b-Contraindicated, #screen-scribe .sc-root .b-CRITICAL{border-left-color:var(--crit)}
+#screen-scribe .sc-root .b-Major, #screen-scribe .sc-root .b-High, #screen-scribe .sc-root .b-HIGH{border-left-color:var(--high)}
+#screen-scribe .sc-root .b-Moderate, #screen-scribe .sc-root .b-MODERATE{border-left-color:var(--warn)}
+#screen-scribe .sc-root .empty{color:var(--muted);padding:18px;text-align:center;background:#fff;border-radius:12px}
+#screen-scribe .sc-root .foot{padding:8px 18px 12px;color:var(--muted);font-size:12px;text-align:center}
+#screen-scribe .sc-root table.mini{width:100%;border-collapse:collapse;font-size:14px}
+#screen-scribe .sc-root table.mini td, #screen-scribe .sc-root table.mini th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left;vertical-align:top}
+/* ===== Rx Pad (pad.html) ===== */
+#screen-rxpad .pad-root{
+    --navy:#1e3a8a; --navy-deep:#17307a; --ink:#111827; --muted:#6b7280;
+    --line:#e5e7eb; --page:#eef2f6; --panel:#fff;
+    --contra:#a4111f; --contra-bg:#fdeced; --contra-line:#f3cdd0;
+    --major:#c2410c; --major-bg:#fdf2e8; --major-line:#f5d9c2;
+    --mod:#a16207;   --mod-bg:#fcf8e6;   --mod-line:#eee0b0;
+    --info:#0f766e;  --info-bg:#e9f5f3;
+    --radius:10px;
+  }
+#screen-rxpad .pad-root, #screen-rxpad .pad-root *{box-sizing:border-box}
+#screen-rxpad .pad-root{margin:0;height:100%}
+#screen-rxpad .pad-root{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
+    color:var(--ink); background:var(--page); font-size:15px; line-height:1.45;
+    -webkit-tap-highlight-color:transparent;
+  }
+#screen-rxpad .pad-root .hand{font-family:"Bradley Hand","Segoe Script","Snell Roundhand","Comic Sans MS",cursive;
+        color:var(--navy); font-size:21px; letter-spacing:.3px}
+#screen-rxpad .pad-root button{font:inherit;cursor:pointer}
+#screen-rxpad .pad-root .hide{display:none !important}
+#screen-rxpad .pad-root .top{display:flex;align-items:center;gap:14px;padding:10px 18px;background:#fff;
+       border-bottom:1px solid var(--line);flex-wrap:wrap}
+#screen-rxpad .pad-root .brand{font-weight:800;color:var(--navy);letter-spacing:1.2px;font-size:17px}
+#screen-rxpad .pad-root .pname{font-weight:700}
+#screen-rxpad .pad-root .pmeta{color:var(--muted);font-size:14px}
+#screen-rxpad .pad-root .chip{background:var(--info-bg);color:#0b5d57;border-radius:6px;padding:3px 9px;
+        font-size:13px;font-weight:600}
+#screen-rxpad .pad-root .allergy{color:var(--contra);font-weight:700;font-size:14px}
+#screen-rxpad .pad-root .linklike{background:none;border:0;color:var(--navy);text-decoration:underline;padding:0;font-size:14px}
+#screen-rxpad .pad-root .spacer{flex:1}
+#screen-rxpad .pad-root .btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:9px 15px;font-weight:600;color:var(--ink)}
+#screen-rxpad .pad-root .btn:active{background:#f3f4f6}
+#screen-rxpad .pad-root .btn-primary{background:var(--navy);color:#fff;border-color:var(--navy)}
+#screen-rxpad .pad-root .btn-primary:active{background:var(--navy-deep)}
+#screen-rxpad .pad-root .btn-danger{background:var(--contra);color:#fff;border-color:var(--contra)}
+#screen-rxpad .pad-root .btn-ghost{background:#fff;color:var(--contra);border-color:var(--contra-line)}
+#screen-rxpad .pad-root .wrap{display:flex;height:calc(100% - 53px);align-items:stretch}
+#screen-rxpad .pad-root .left{flex:1 1 62%;background:#fff;display:flex;flex-direction:column;min-width:0;
+        border-right:1px solid var(--line)}
+#screen-rxpad .pad-root .right{flex:0 0 38%;max-width:470px;background:#fafbfc;overflow-y:auto;padding:18px 20px;min-width:0}
+@media (max-width:900px){#screen-rxpad .pad-root .wrap{flex-direction:column;height:auto}
+#screen-rxpad .pad-root .right{flex:1 1 auto;max-width:none;border-top:1px solid var(--line)}}
+#screen-rxpad .pad-root .rxhead{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:2px solid var(--ink)}
+#screen-rxpad .pad-root .rxglyph{font-size:30px;font-weight:700;color:var(--navy);font-family:Georgia,serif;line-height:1}
+#screen-rxpad .pad-root .rxtitle{font-weight:700}
+#screen-rxpad .pad-root .rxsub{color:var(--muted);font-size:13.5px}
+#screen-rxpad .pad-root #pad-rows{position:relative;flex:1 1 auto;overflow-y:auto}
+#screen-rxpad .pad-root #pad-connectors{position:absolute;left:0;top:0;width:46px;pointer-events:none;overflow:visible}
+#screen-rxpad .pad-root .row{display:flex;align-items:flex-start;gap:12px;padding:12px 20px 12px 52px;
+       border-bottom:1px solid var(--line);position:relative}
+#screen-rxpad .pad-root .row.sel{background:#f7f9ff}
+#screen-rxpad .pad-root .rowmain{flex:1;min-width:0}
+#screen-rxpad .pad-root .resolved{font-weight:700;font-size:16px}
+#screen-rxpad .pad-root .dosing{color:var(--muted);font-size:14px}
+#screen-rxpad .pad-root .rowright{display:flex;align-items:center;gap:10px;white-space:nowrap}
+#screen-rxpad .pad-root .sev{display:inline-flex;align-items:center;gap:7px;font-weight:700;font-size:14px;
+       background:none;border:0;padding:0}
+#screen-rxpad .pad-root .mark{width:13px;height:13px;flex:0 0 13px;display:inline-block}
+#screen-rxpad .pad-root .sev-contra{color:var(--contra)}
+#screen-rxpad .pad-root .sev-major{color:var(--major)}
+#screen-rxpad .pad-root .sev-mod{color:var(--mod)}
+#screen-rxpad .pad-root .sev-info{color:var(--info)}
+#screen-rxpad .pad-root .tiny{font-size:13px;color:var(--muted)}
+#screen-rxpad .pad-root .chgbtn{border:1px solid var(--line);background:#fff;border-radius:7px;padding:4px 9px;font-size:13px}
+#screen-rxpad .pad-root .writearea{padding:16px 20px 16px 52px;border-bottom:1px solid var(--line)}
+#screen-rxpad .pad-root .padwrap{position:relative;border:1px dashed #cbd5e1;border-radius:var(--radius);background:#fff}
+#screen-rxpad .pad-root canvas{display:block;width:100%;height:120px;touch-action:none;border-radius:var(--radius)}
+#screen-rxpad .pad-root .padhint{position:absolute;left:14px;top:40px;pointer-events:none;opacity:.45}
+#screen-rxpad .pad-root #pad-typebox{width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius);font-size:17px}
+#screen-rxpad .pad-root .tools{display:flex;align-items:center;gap:10px;padding:12px 20px;border-top:1px solid var(--line);
+         background:#fff;flex-wrap:wrap}
+#screen-rxpad .pad-root .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+#screen-rxpad .pad-root .seg button{border:0;background:#fff;padding:9px 16px;font-weight:600;color:var(--muted)}
+#screen-rxpad .pad-root .seg button.on{background:#eaf0ff;color:var(--navy)}
+#screen-rxpad .pad-root .cands{padding:12px 20px 14px 52px;background:#f7f9ff;border-bottom:1px solid var(--line)}
+#screen-rxpad .pad-root .candhead{font-size:13.5px;color:var(--muted);margin-bottom:9px}
+#screen-rxpad .pad-root .chiprow{display:flex;gap:9px;flex-wrap:wrap}
+#screen-rxpad .pad-root .cand{border:1px solid #c7d2fe;background:#fff;border-radius:9px;padding:9px 13px;text-align:left;max-width:300px}
+#screen-rxpad .pad-root .cand b{display:block;font-size:15px}
+#screen-rxpad .pad-root .cand .c2{color:var(--muted);font-size:12.5px;white-space:normal}
+#screen-rxpad .pad-root .cand.low{border-color:#e5c07b;background:#fffdf5}
+#screen-rxpad .pad-root .lowtag{color:#92400e;font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.4px}
+#screen-rxpad .pad-root .ptitle{font-size:21px;font-weight:800;margin:0 0 2px}
+#screen-rxpad .pad-root .phead{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:14px}
+#screen-rxpad .pad-root .tabs{display:flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;margin-bottom:16px;background:#fff}
+#screen-rxpad .pad-root .tabs button{flex:1;border:0;background:#f3f4f6;padding:10px 6px;font-weight:600;color:var(--muted);font-size:14px}
+#screen-rxpad .pad-root .tabs button.on{background:#fff;color:var(--ink)}
+#screen-rxpad .pad-root .alert{border-radius:var(--radius);padding:14px;margin-bottom:12px;border:1px solid}
+#screen-rxpad .pad-root .a-contra{background:var(--contra-bg);border-color:var(--contra-line)}
+#screen-rxpad .pad-root .a-major{background:var(--major-bg);border-color:var(--major-line)}
+#screen-rxpad .pad-root .a-mod{background:var(--mod-bg);border-color:var(--mod-line)}
+#screen-rxpad .pad-root .a-info{background:var(--info-bg);border-color:#bfe0da}
+#screen-rxpad .pad-root .a-title{display:flex;align-items:center;gap:9px;font-weight:700;margin-bottom:5px}
+#screen-rxpad .pad-root .a-body{font-size:14px;margin-bottom:10px}
+#screen-rxpad .pad-root .a-acts{display:flex;gap:9px;flex-wrap:wrap}
+#screen-rxpad .pad-root .a-acts button{border-radius:8px;padding:8px 13px;font-weight:700;font-size:14px}
+#screen-rxpad .pad-root .decided{font-size:13px;font-weight:700;color:#166534}
+#screen-rxpad .pad-root .empty{color:var(--muted);font-size:14px;padding:12px 0}
+#screen-rxpad .pad-root .warnbox{background:#fff7ed;border:1px solid #fed7aa;border-radius:var(--radius);padding:12px;
+           font-size:13.5px;margin-bottom:12px}
+#screen-rxpad .pad-root .warnbox b{color:#9a3412}
+#screen-rxpad .pad-root .detail{display:flex;height:calc(100% - 53px);align-items:stretch}
+#screen-rxpad .pad-root .dmain{flex:1 1 62%;background:#fff;padding:26px 30px;overflow-y:auto;border-right:1px solid var(--line)}
+#screen-rxpad .pad-root .dside{flex:0 0 38%;max-width:470px;padding:26px 24px;overflow-y:auto;background:#fafbfc}
+#screen-rxpad .pad-root .sevlabel{display:inline-flex;align-items:center;gap:9px;font-weight:800;font-size:15px;margin-bottom:8px}
+#screen-rxpad .pad-root .dtitle{font-size:31px;font-weight:800;margin:0 0 12px;letter-spacing:-.4px}
+#screen-rxpad .pad-root .dlede{font-size:16px;max-width:640px;margin:0 0 26px}
+#screen-rxpad .pad-root h3.sec{font-size:17px;font-weight:800;margin:0 0 14px}
+#screen-rxpad .pad-root .mech{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+#screen-rxpad .pad-root .mbox{border:2px solid var(--navy);border-radius:9px;padding:11px 14px;background:#fff;min-width:150px}
+#screen-rxpad .pad-root .mbox b{display:block}
+#screen-rxpad .pad-root .mbox .m2{color:var(--muted);font-size:13px}
+#screen-rxpad .pad-root .mbox.enz{border:0;background:#e9f5f3;color:#0b5d57}
+#screen-rxpad .pad-root .marrow{color:var(--contra);font-weight:800;font-size:13px;white-space:nowrap}
+#screen-rxpad .pad-root .mout{background:var(--contra-bg);border-radius:var(--radius);padding:14px 16px;max-width:560px;margin-left:auto}
+#screen-rxpad .pad-root .mout b{color:var(--contra)}
+#screen-rxpad .pad-root .why{display:flex;gap:22px;flex-wrap:wrap;margin-top:8px}
+#screen-rxpad .pad-root .whycol{flex:1;min-width:150px;border-top:2px solid var(--ink);padding-top:9px}
+#screen-rxpad .pad-root .whycol b{display:block;font-size:16px}
+#screen-rxpad .pad-root .whycol span{color:var(--muted);font-size:13.5px}
+#screen-rxpad .pad-root table.opts{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);
+             border-radius:var(--radius);overflow:hidden;margin-bottom:16px;font-size:14px}
+#screen-rxpad .pad-root table.opts th{background:#f3f4f6;text-align:left;padding:10px 12px;font-size:13px}
+#screen-rxpad .pad-root table.opts td{padding:11px 12px;border-top:1px solid var(--line);vertical-align:top}
+#screen-rxpad .pad-root .srcnote{border-top:1px solid var(--line);margin-top:22px;padding-top:12px;color:var(--muted);font-size:13px}
+#screen-rxpad .pad-root .stack{display:flex;flex-direction:column;gap:10px}
+#screen-rxpad .pad-root .stack .btn{padding:13px;text-align:center;font-size:15px}
+#screen-rxpad .pad-root .paper{background:#fff;border:1px solid var(--line);border-radius:12px;padding:26px 30px;
+         box-shadow:0 1px 3px rgba(0,0,0,.05);max-width:760px}
+#screen-rxpad .pad-root .clinic{display:flex;justify-content:space-between;gap:16px;border-bottom:2px solid var(--navy);padding-bottom:12px}
+#screen-rxpad .pad-root .clinic b{font-size:17px}
+#screen-rxpad .pad-root .ptline{display:flex;justify-content:space-between;gap:16px;margin:14px 0 4px}
+#screen-rxpad .pad-root table.rx{width:100%;border-collapse:collapse;margin-top:10px;font-size:14.5px}
+#screen-rxpad .pad-root table.rx th{text-align:left;border-bottom:2px solid var(--ink);padding:8px 10px;font-size:14px}
+#screen-rxpad .pad-root table.rx td{padding:10px;border-bottom:1px solid var(--line)}
+#screen-rxpad .pad-root table.rx tr.paused td{color:var(--contra)}
+#screen-rxpad .pad-root table.rx tr.paused td b{color:var(--contra)}
+#screen-rxpad .pad-root .signbox{border:2px dashed #b9c6e8;border-radius:10px;background:#f8faff;color:var(--navy);
+           font-weight:600;text-align:center;padding:30px 16px;margin-top:18px}
+#screen-rxpad .pad-root .decision{display:flex;gap:11px;align-items:flex-start;padding:12px 0;border-bottom:1px solid var(--line)}
+#screen-rxpad .pad-root .decision b{display:block}
+#screen-rxpad .pad-root .decision span{color:var(--muted);font-size:13.5px}
+#screen-rxpad .pad-root .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:#111827;color:#fff;
+         padding:11px 18px;border-radius:9px;font-size:14px;z-index:60;max-width:90%}
+#screen-rxpad .pad-root dialog{border:0;border-radius:12px;padding:0;max-width:440px;width:92%}
+#screen-rxpad .pad-root dialog::backdrop{background:rgba(17,24,39,.45)}
+#screen-rxpad .pad-root .dlg{padding:22px}
+#screen-rxpad .pad-root .dlg h3{margin:0 0 14px}
+#screen-rxpad .pad-root .fld{display:block;margin-bottom:12px}
+#screen-rxpad .pad-root .fld span{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
+#screen-rxpad .pad-root .fld input, #screen-rxpad .pad-root .fld select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;font:inherit}
   </style>
 </head>
 
@@ -455,6 +761,18 @@
         <button class="nav-btn" data-nav="reports">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>
           <span>Reports</span>
+        </button>
+        <button class="nav-btn" data-nav="ingredients">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6v4l4 7v5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-5l4-7z"/><line x1="7" y1="14" x2="17" y2="14"/></svg>
+          <span>Ingredients</span>
+        </button>
+        <button class="nav-btn" data-nav="scribe">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+          <span>Scribe Pad</span>
+        </button>
+        <button class="nav-btn" data-nav="rxpad">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h5a2 2 0 0 1 0 4H8V8zm0 4v4m4-4 4 4"/></svg>
+          <span>Rx Pad</span>
         </button>
       </nav>
 
@@ -828,6 +1146,95 @@
           </div>
           <div id="reportPreviewContainer"></div>
         </section>
+        <!-- SCREEN: INGREDIENTS (was static/apollo.html) -->
+        <section id="screen-ingredients" class="screen">
+          <div class="ing-root">
+<header><div class="logo">ARPA</div><div class="sub">Brand → exact ingredients and strength · the doctor confirms every step</div></header>
+<main>
+  <section class="panel" aria-label="Find medicine">
+    <h2>1 · Medicine name</h2>
+    <form class="search" id="ing-f" autocomplete="off">
+      <input id="ing-q" type="text" placeholder="Dolo 650" autocapitalize="words" spellcheck="false" aria-label="Medicine name">
+      <button type="submit">Find</button>
+    </form>
+    <div class="err" id="ing-qerr"></div>
+    <div id="ing-msg"></div>
+    <div class="choices" id="ing-choices"></div>
+  </section>
+  <section class="panel" aria-label="Ingredients">
+    <h2>2 · Ingredients and strength</h2>
+    <div id="ing-detail"><p class="empty">Select a medicine on the left.</p></div>
+  </section>
+</main>
+          </div>
+        </section>
+        <!-- SCREEN: SCRIBE PAD (was static/scribe.html) -->
+        <section id="screen-scribe" class="screen">
+          <div class="sc-root">
+<header>
+  <div class="logo">ARPA</div><div class="sub">Scribe · Prescription Pad</div>
+  <div class="sp"></div>
+  <div class="status" id="sc-status">Write one medicine per line</div>
+</header>
+
+<main>
+  <section class="panel pad" aria-label="Prescription">
+    <div class="rx">℞</div>
+    <div id="sc-rows"></div>
+  </section>
+
+  <section class="panel side" aria-label="Patient">
+    <h2>Patient</h2>
+    <div class="pt">
+      <label>Age (years)<input id="sc-age" type="number" inputmode="numeric" min="0" max="120"></label>
+      <label>eGFR (mL/min/1.73m²)<input id="sc-egfr" type="number" inputmode="decimal" min="0" max="200"></label>
+      <label>Liver function
+        <select id="sc-hepatic">
+          <option value="not_entered">Not entered</option>
+          <option value="normal">Normal</option>
+          <option value="abnormal">Abnormal / impaired</option>
+          <option value="unknown">Unknown</option>
+        </select>
+      </label>
+      <label>Potassium (mEq/L)<input id="sc-k" type="number" inputmode="decimal" step="0.1" min="1" max="10"></label>
+      <label class="full">Pregnancy
+        <select id="sc-preg">
+          <option value="">Not entered</option>
+          <option>Not pregnant</option>
+          <option>Pregnant</option>
+          <option>Not applicable</option>
+          <option>Unknown</option>
+        </select>
+      </label>
+      <label class="chk full"><input id="sc-asthma" type="checkbox"> Asthma / COPD</label>
+    </div>
+    <button class="go" id="sc-go" disabled>Analyse prescription</button>
+    <div class="note">Decision support only. The prescribing decision stays with the doctor.
+      Every medicine must be confirmed before analysis.</div>
+  </section>
+</main>
+
+<section id="sc-results" aria-label="Analysis">
+  <div class="rhead" id="sc-rhead">
+    <div class="big" id="sc-rRisk">—</div>
+    <div id="sc-rTime"></div>
+    <div class="sp"></div>
+    <button id="sc-back">← Back to pad</button>
+  </div>
+  <div id="sc-rBanner"></div>
+  <div class="stats" id="sc-rStats"></div>
+  <div class="tabs" id="sc-rTabs"></div>
+  <div class="rbody" id="sc-rBody"></div>
+  <div class="foot">ARPA provides clinical decision support from curated references (Scheife, ICH M12, NICE NG5, ChEMBL, Reactome, NRCeS). It does not replace clinical judgement.</div>
+</section>
+          </div>
+        </section>
+        <!-- SCREEN: RX PAD (was static/pad.html) -->
+        <section id="screen-rxpad" class="screen">
+          <div class="pad-root">
+<div id="pad-app"></div>
+          </div>
+        </section>
       </main>
     </div>
   </div>
@@ -853,6 +1260,18 @@
     <button class="m-nav-btn" data-nav="reports">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
       <span>Reports</span>
+    </button>
+    <button class="m-nav-btn" data-nav="ingredients">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6v4l4 7v5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-5l4-7z"/><line x1="7" y1="14" x2="17" y2="14"/></svg>
+      <span>Salts</span>
+    </button>
+    <button class="m-nav-btn" data-nav="scribe">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+      <span>Scribe</span>
+    </button>
+    <button class="m-nav-btn" data-nav="rxpad">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h5a2 2 0 0 1 0 4H8V8zm0 4v4m4-4 4 4"/></svg>
+      <span>Rx Pad</span>
     </button>
   </nav>
 
@@ -1010,8 +1429,18 @@
       if (screenName === "medications") renderMedicationWorkspace();
       if (screenName === "analysis") renderAnalysisWorkspace();
       if (screenName === "reports") renderReportsScreen();
+      // Screens folded in from the old separate pages (/apollo, /scribe, /pad).
+      const extra = (window.ARPA_SCREENS || {})[screenName];
+      if (extra && extra.show) extra.show();
+      if (location.hash !== `#${screenName}`) history.replaceState(null, "", `#${screenName}`);
     }
     document.querySelectorAll("[data-nav]").forEach((b) => b.addEventListener("click", () => navigate(b.dataset.nav)));
+    // Open the screen named in the address (#ingredients, #scribe, #rxpad) once every
+    // script on the page has run; the old URLs /apollo, /scribe and /pad redirect here.
+    window.addEventListener("load", () => {
+      const want = location.hash.slice(1);
+      if (want && document.getElementById(`screen-${want}`)) navigate(want);
+    });
 
     function toggleNotifications() { const pop = document.getElementById("notifPopover"); pop.classList.toggle("open"); if (pop.classList.contains("open")) renderNotifications(); }
     function openNewPatientModal() { document.getElementById("newPatientModal").classList.add("open"); }
@@ -3294,6 +3723,1107 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
     initStylusCanvas();
     bindScreen1CategoryRows();
     showCategoryStructuredDetail("ddi");
+  </script>
+  <!-- Ingredients (was static/apollo.html) -->
+  <script>
+  (function () {
+  "use strict";
+  const ROOT = document.querySelector("#screen-ingredients .ing-root");
+
+
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let current = null;   // product the doctor selected
+let seq = 0;          // ignore answers to older searches
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  let data = null; try { data = await r.json(); } catch (_) {}
+  if (r.status === 401) throw new Error("Not signed in. Sign in on the main ARPA page, then come back.");
+  if (!r.ok) throw new Error((data && data.detail) ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)) : ("HTTP " + r.status));
+  return data;
+}
+
+const MATCH = {
+  exact:              ["ok",   "Exact name"],
+  all_words:          ["ok",   "All words match"],
+  spelling_corrected: ["warn", "Close spelling: check"],
+  strength_not_found: ["high", "Strength NOT found"],
+};
+const SOURCE = {
+  xlsx:   ["ok",   "Values from ARPA xlsx"],
+  apollo: ["warn", "Values from Apollo list"],
+  none:   ["high", "No ingredients listed"],
+};
+const tag = ([cls, text]) => `<span class="tag ${cls}">${esc(text)}</span>`;
+const summary = (ing) => ing.items.map((x) => x.name + (x.text ? " " + x.text : "")).join(" + ");
+
+async function search(q) {
+  const my = ++seq;
+  $("ing-qerr").textContent = "";
+  if (!q.trim()) { $("ing-qerr").textContent = "Type a medicine name first."; return; }
+  $("ing-msg").innerHTML = `<div class="strip info">Searching…</div>`;
+  $("ing-choices").innerHTML = "";
+  try {
+    const r = await api("/api/apollo/search?limit=10&q=" + encodeURIComponent(q));
+    if (my !== seq) return;
+    const allWeak = r.choices.length && r.choices.every((c) => c.match !== "exact" && c.match !== "all_words");
+    const cls = r.status === "not_found" ? "alert" : (allWeak ? "warn" : "info");
+    let note = r.message;
+    if (r.total_hits > r.choices.length) note += ` Showing ${r.choices.length} of ${r.total_hits}; add the strength or form to narrow it.`;
+    $("ing-msg").innerHTML = `<div class="strip ${cls}">${esc(note)}</div>`;
+    $("ing-choices").innerHTML = r.choices.map((c, i) => `
+      <button type="button" class="choice" data-i="${i}">
+        <b>${esc(c.drug_name)}</b>
+        <span class="ing">${esc(summary(c.ingredients) || "No ingredients listed")}${c.dosage_form ? " · " + esc(c.dosage_form) : ""}</span>
+        <span class="tags">${tag(MATCH[c.match] || ["", c.match])}${tag(SOURCE[c.ingredients.source] || ["", c.ingredients.source])}</span>
+      </button>`).join("");
+    [...$("ing-choices").children].forEach((b) => b.addEventListener("click", () => {
+      [...$("ing-choices").children].forEach((x) => x.classList.remove("sel"));
+      b.classList.add("sel");
+      showDetail(r.choices[+b.dataset.i]);
+    }));
+    $("ing-detail").innerHTML = `<p class="empty">Select a medicine on the left.</p>`;
+  } catch (e) {
+    if (my !== seq) return;
+    $("ing-msg").innerHTML = `<div class="strip alert">${esc(e.message)}</div>`;
+  }
+}
+
+function showDetail(p) {
+  current = p;
+  const ing = p.ingredients;
+  const head = `<div><b style="font-size:18px">${esc(p.drug_name)}</b>
+    <div class="msg">${p.dosage_form ? esc(p.dosage_form) : "Form not given"}</div></div>`;
+  const stripCls = (ing.unit_conflict && ing.unit_conflict.length) ? "alert" : ({xlsx: "ok", apollo: "warn", none: "alert"}[ing.source] || "warn");
+  let body = "";
+  if (ing.items.length) {
+    body = `<table class="ingtab"><thead><tr><th>Ingredient</th><th>Strength</th></tr></thead><tbody>` +
+      ing.items.map((x) => `<tr><td>${esc(x.name)}${x.standard_name && x.standard_name.toLowerCase() !== x.name.toLowerCase()
+          ? `<span class="why">Standard (WHO) name: ${esc(x.standard_name)}</span>` : ""}</td>
+        <td class="${x.text ? "amt" : "amt none"}">${esc(x.text || "Not given")}${x.unit_from_xlsx_only
+          ? `<span class="why">Unit from the xlsx; Apollo gives none</span>` : ""}</td></tr>`).join("") +
+      `</tbody></table>`;
+    if (ing.formulation) body += `<div class="msg" style="margin-top:8px">xlsx formulation: ${esc(ing.formulation)}${ing.form_group ? " (" + esc(ing.form_group) + ")" : ""}</div>`;
+    if (ing.also_listed_as && ing.also_listed_as.length) body += `<div class="msg">Same values also listed as: ${esc(ing.also_listed_as.join("; "))}</div>`;
+    if (ing.items.some((x) => !x.text)) body += `<div class="strip alert">Strength not given for: ${esc(ing.items.filter((x) => !x.text).map((x) => x.name).join(", "))}.</div>`;
+  }
+  $("ing-detail").innerHTML = head + `<div class="strip ${stripCls}">${esc(ing.message)}</div>` + body +
+    `<button class="confirm" id="ing-ok" type="button">Confirm this medicine</button><div class="err" id="ing-cerr"></div><div id="ing-done"></div>`;
+  $("ing-ok").addEventListener("click", confirmPick);
+}
+
+async function confirmPick() {
+  const p = current; if (!p) return;
+  $("ing-cerr").textContent = "";
+  try {
+    const r = await api("/api/apollo/confirm", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({product_id: p.product_id, selections: {}})});
+    const src = r.ingredients.source === "xlsx" ? "ARPA xlsx" : r.ingredients.source === "apollo" ? "Apollo list" : "no source";
+    $("ing-done").innerHTML = `<div class="strip ok">Confirmed: <b>${esc(r.drug_name)}</b> = ${esc(summary(r.ingredients) || "no ingredients")} <span class="why">(values from ${esc(src)})</span></div>`;
+  } catch (e) {
+    $("ing-cerr").textContent = e.message;
+  }
+}
+
+$("ing-f").addEventListener("submit", (e) => { e.preventDefault(); search($("ing-q").value); });
+$("ing-q").addEventListener("input", () => { $("ing-qerr").textContent = ""; });
+
+  window.ARPA_SCREENS = window.ARPA_SCREENS || {};
+  window.ARPA_SCREENS["ingredients"] = { show: null };
+  })();
+  </script>
+  <!-- Scribe Pad (was static/scribe.html) -->
+  <script>
+  (function () {
+  "use strict";
+  const ROOT = document.querySelector("#screen-scribe .sc-root");
+
+
+const ROWS = 6;
+const IDLE_MS = 900;          // pause after last stroke before reading the line
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let penSeen = false;          // once a stylus is used, finger/palm touches stop drawing
+const rows = [];
+
+async function api(path, body) {
+  const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  let data = null; try { data = await r.json(); } catch (_) {}
+  if (!r.ok) throw new Error((data && data.detail) ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)) : ("HTTP " + r.status));
+  return data;
+}
+
+/* ---------- one prescription line ---------- */
+function makeRow(i) {
+  const el = document.createElement("div");
+  el.className = "row";
+  el.innerHTML = `
+    <div class="row-top">
+      <div class="num">${i + 1}</div>
+      <canvas class="ink"></canvas>
+      <input class="typed" type="text" autocomplete="off" autocapitalize="words" spellcheck="false" placeholder="Type or use pen-to-text">
+      <div class="chosen"></div>
+      <div class="tools">
+        <button class="ib kb" title="Type instead">⌨</button>
+        <button class="ib clr" title="Clear line">✕</button>
+      </div>
+    </div>
+    <div class="cands"></div>
+    <div class="hint"></div>`;
+  $("sc-rows").appendChild(el);
+
+  const st = {el, i, canvas: el.querySelector("canvas"), typed: el.querySelector(".typed"),
+    cands: el.querySelector(".cands"), hint: el.querySelector(".hint"), chosenEl: el.querySelector(".chosen"),
+    strokes: [], drawing: false, timer: null, seq: 0, chosen: null};
+  const ctx = st.canvas.getContext("2d");
+
+  function fit() {
+    const r = st.canvas.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+    st.canvas.width = Math.round(r.width * d); st.canvas.height = Math.round(r.height * d);
+    ctx.setTransform(d, 0, 0, d, 0, 0); redraw();
+  }
+  function redraw() {
+    const r = st.canvas.getBoundingClientRect();
+    ctx.clearRect(0, 0, r.width, r.height);
+    ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#0b1f4a";
+    for (const s of st.strokes) for (let k = 1; k < s.length; k++) {
+      ctx.lineWidth = 1.2 + 2.6 * (s[k].p || 0.5);
+      ctx.beginPath(); ctx.moveTo(s[k-1].x, s[k-1].y); ctx.lineTo(s[k].x, s[k].y); ctx.stroke();
+    }
+  }
+  st.redraw = redraw; st.fit = fit;
+
+  const pt = (e) => { const r = st.canvas.getBoundingClientRect(); return {x: e.clientX - r.left, y: e.clientY - r.top, p: e.pressure || 0.5}; };
+  st.canvas.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "pen") penSeen = true;
+    if (penSeen && e.pointerType === "touch") return;   // palm rejection
+    e.preventDefault(); st.canvas.setPointerCapture(e.pointerId);
+    clearTimeout(st.timer); st.drawing = true; st.strokes.push([pt(e)]);
+  });
+  st.canvas.addEventListener("pointermove", (e) => {
+    if (!st.drawing) return;
+    const s = st.strokes[st.strokes.length - 1];
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    for (const ev of evs) s.push(pt(ev));
+    redraw();
+  });
+  const end = () => { if (!st.drawing) return; st.drawing = false; clearTimeout(st.timer); st.timer = setTimeout(() => recognize(st), IDLE_MS); };
+  st.canvas.addEventListener("pointerup", end);
+  st.canvas.addEventListener("pointercancel", end);
+
+  el.querySelector(".clr").onclick = () => clearRow(st);
+  el.querySelector(".kb").onclick = () => {
+    if (st.chosen) return;
+    el.classList.toggle("typing");
+    if (el.classList.contains("typing")) st.typed.focus();
+  };
+  let tt = null;
+  st.typed.addEventListener("input", () => {
+    clearTimeout(tt);
+    const v = st.typed.value.trim();
+    if (v.length < 2) { st.cands.innerHTML = ""; setHint(st, ""); return; }
+    tt = setTimeout(() => matchText(st, v), 300);
+  });
+
+  new ResizeObserver(fit).observe(st.canvas);
+  return st;
+}
+
+function setHint(st, html, err) { st.hint.className = "hint" + (err ? " err" : ""); st.hint.innerHTML = html; }
+
+function clearRow(st) {
+  clearTimeout(st.timer); st.seq++;
+  st.strokes = []; st.chosen = null; st.typed.value = "";
+  st.el.classList.remove("locked", "typing");
+  st.cands.innerHTML = ""; setHint(st, ""); st.chosenEl.innerHTML = "";
+  requestAnimationFrame(() => st.fit());
+  refresh();
+}
+
+/* crop the ink, put it on white, and send a small PNG */
+function lineImage(st) {
+  let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+  for (const s of st.strokes) for (const p of s) { minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y); }
+  if (maxX - minX < 8 && maxY - minY < 8) return null;
+  const pad = 14, w = maxX - minX + pad * 2, h = maxY - minY + pad * 2;
+  const scale = Math.min(2, 140 / h, 1400 / w);
+  const c = document.createElement("canvas");
+  c.width = Math.ceil(w * scale); c.height = Math.ceil(h * scale);
+  const x = c.getContext("2d");
+  x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height);
+  x.lineCap = "round"; x.lineJoin = "round"; x.strokeStyle = "#000";
+  for (const s of st.strokes) for (let k = 1; k < s.length; k++) {
+    x.lineWidth = Math.max(1.5, (1.4 + 2.6 * (s[k].p || 0.5)) * scale);
+    x.beginPath();
+    x.moveTo((s[k-1].x - minX + pad) * scale, (s[k-1].y - minY + pad) * scale);
+    x.lineTo((s[k].x - minX + pad) * scale, (s[k].y - minY + pad) * scale);
+    x.stroke();
+  }
+  return c.toDataURL("image/png");
+}
+
+async function recognize(st) {
+  if (st.chosen || !st.strokes.length) return;
+  const img = lineImage(st); if (!img) return;
+  const my = ++st.seq;
+  setHint(st, '<span class="spinner"></span>Reading…'); st.cands.innerHTML = "";
+  try {
+    const res = await api("/api/scribe/recognize", {image: img});
+    if (my !== st.seq) return;
+    showCands(st, res, true);
+  } catch (e) {
+    if (my !== st.seq) return;
+    setHint(st, "Could not read this line (" + esc(e.message) + "). Tap ⌨ to type it.", true);
+  }
+}
+
+async function matchText(st, text) {
+  const my = ++st.seq;
+  setHint(st, '<span class="spinner"></span>Searching…');
+  try {
+    const res = await api("/api/scribe/match", {text});
+    if (my !== st.seq) return;
+    showCands(st, res, false);
+  } catch (e) {
+    if (my !== st.seq) return;
+    setHint(st, "Search failed: " + esc(e.message), true);
+  }
+}
+
+function showCands(st, res, fromInk) {
+  const list = res.candidates || [];
+  const read = (res.readings || []).length ? "Read as: <b>" + res.readings.map(esc).join("</b> · <b>") + "</b> · " : "";
+  const t = res.timing_ms ? (res.timing_ms.handwriting + res.timing_ms.match) + " ms" : "";
+  if (!list.length) {
+    setHint(st, read + "No match in the drug database. " + (fromInk ? "Rewrite more clearly or tap ⌨ to type." : "Check the spelling."), true);
+    st.cands.innerHTML = ""; return;
+  }
+  setHint(st, read + "Tap the correct medicine to confirm. <span style='opacity:.7'>" + t + "</span>");
+  st.cands.innerHTML = list.map((c, k) => `
+    <button class="cand ${c.match_score < 0.7 ? "low" : ""}" data-k="${k}">
+      <span class="score">${Math.round(c.match_score * 100)}%</span>
+      <b>${esc(c.label)}</b>
+      <span>${esc(c.composition || "composition not on file")}</span>
+      <span>${esc([c.dosage_form, c.manufacturer].filter(Boolean).join(" · "))}</span>
+    </button>`).join("");
+  st.cands.querySelectorAll(".cand").forEach((b) => b.onclick = () => choose(st, list[+b.dataset.k]));
+}
+
+function choose(st, c) {
+  st.chosen = c; st.seq++;
+  st.el.classList.remove("typing"); st.el.classList.add("locked");
+  st.chosenEl.innerHTML = `<b>${esc(c.label)}</b> <span class="comp">${esc(c.dosage_form || "")}</span><div class="comp">${esc(c.composition || "")}</div>`;
+  st.cands.innerHTML = ""; setHint(st, "");
+  refresh();
+  const next = rows.find((r) => !r.chosen && !r.strokes.length);
+  if (next) next.el.scrollIntoView({behavior: "smooth", block: "nearest"});
+}
+
+function confirmedRows() { return rows.filter((r) => r.chosen); }
+function pending() { return rows.filter((r) => !r.chosen && (r.strokes.length || r.typed.value.trim())); }
+
+function refresh() {
+  const n = confirmedRows().length, p = pending().length;
+  $("sc-go").disabled = n === 0 || p > 0;
+  $("sc-status").textContent = p ? `${p} line(s) waiting for confirmation` : (n ? `${n} medicine(s) confirmed` : "Write one medicine per line");
+}
+
+/* ---------- analysis ---------- */
+function patientContext() {
+  const num = (id) => { const v = $(id).value.trim(); return v === "" ? null : Number(v); };
+  const ctx = {
+    age: num("age"), egfr: num("egfr"), potassium_meq_l: num("k"),
+    hepatic_status: $("sc-hepatic").value || null,
+    pregnancy_status: $("sc-preg").value || null,
+    has_asthma_copd: $("sc-asthma").checked ? true : null,
+  };
+  return Object.values(ctx).some((v) => v !== null && v !== "not_entered") ? ctx : null;
+}
+
+$("sc-go").onclick = async () => {
+  const items = confirmedRows().map((r) => r.chosen);
+  const btn = $("sc-go"); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Analysing…';
+  const t0 = performance.now();
+  try {
+    const res = await api("/api/audit-prescription", {
+      medicines: items.map((c) => c.label),
+      confirmed_items: items.map((c) => ({name: c.label, kind: c.kind, product_id: c.product_id})),
+      live_sync: false,
+      include_theoretical: false,
+      patient_context: patientContext(),
+    });
+    renderResults(res, Math.round(performance.now() - t0));
+  } catch (e) {
+    alertBox("Analysis failed: " + e.message);
+  } finally {
+    btn.textContent = "Analyse prescription"; refresh();
+  }
+};
+function alertBox(msg) { const n = ROOT.querySelector(".note"); n.innerHTML = `<b style="color:var(--high)">${esc(msg)}</b>`; }
+$("sc-back").onclick = () => $("sc-results").classList.remove("open");
+
+function sevTag(s) { return s ? `<span class="sev s-${esc(s)}">${esc(s)}</span>` : ""; }
+function card(sev, title, meta, body) {
+  return `<div class="card b-${esc(sev || "")}"><h3>${sevTag(sev)}${title}</h3>${meta ? `<div class="meta">${meta}</div>` : ""}${body || ""}</div>`;
+}
+const P = (label, v) => v ? `<p><b>${esc(label)}:</b> ${esc(v)}</p>` : "";
+const empty = (t) => `<div class="empty">${esc(t)}</div>`;
+
+function renderResults(r, ms) {
+  const s = r.summary || {}, reg = r.phase6_registries || {};
+  $("sc-rhead").className = "rhead risk-" + esc(r.overall_risk);
+  $("sc-rRisk").textContent = r.overall_risk === "NO_RULE_MATCHED" ? "NO RULE MATCHED — not a safety clearance"
+    : r.overall_risk === "NOT_ASSESSED" ? "NOT ASSESSED" : (r.overall_risk || "—") + " RISK";
+  $("sc-rTime").textContent = `Analysed in ${ms} ms`;
+
+  const unresolved = r.unresolved_medicines || [];
+  const cov = r.coverage || {}, gaps = cov.pairs_without_rule || [], skipped = r.checks_skipped || [];
+  const note = (t) => `<div class="banner">⚠ ${t}</div>`;
+  const reg0 = [["pregnancy", cov.no_pregnancy_record], ["kidney", cov.no_renal_record], ["QT/serotonin", cov.no_qt_serotonin_record]]
+    .filter(([, v]) => (v || []).length).map(([k, v]) => `${k}: ${v.map(esc).join(", ")}`);
+  $("sc-rBanner").innerHTML =
+    (skipped.length ? note(`Analysis incomplete. These checks could not run: ${skipped.map((k) => esc(k.check)).join("; ")}`) : "") +
+    (unresolved.length ? note(`Analysis incomplete. Not found in the database, so NOT checked: ${unresolved.map(esc).join(", ")}`) : "") +
+    (gaps.length ? note(`No interaction rule on file for ${gaps.length} of ${esc(cov.pairs_total)} drug pair(s): ${gaps.slice(0, 4).map((g) => `${esc(g.drug_a)} + ${esc(g.drug_b)}`).join("; ")}${gaps.length > 4 ? ` and ${gaps.length - 4} more` : ""}. This is not proof of safety.`) : "") +
+    (reg0.length ? note(`No registry entry on file for ${reg0.join(" · ")}`) : "");
+
+  const stat = (v, l) => `<div class="stat"><b>${esc(v ?? 0)}</b><span>${esc(l)}</span></div>`;
+  $("sc-rStats").innerHTML =
+    stat(s.unique_active_ingredients, "Active ingredients") +
+    stat(s.contraindicated_ddis, "Contraindicated") +
+    stat(s.major_ddis, "Major DDIs") +
+    stat(s.organ_systems_flagged, "Organ alerts") +
+    stat(s.qt_risk_tier || "—", "QT risk") +
+    stat(s.serotonin_risk_tier || "—", "Serotonin risk");
+
+  const organCount = Object.values(reg.organ_actionable_by_system || {}).reduce((a, v) => a + (v || []).length, 0);
+  const patientCount = (reg.renal_alerts || []).length + (reg.pregnancy_alerts || []).length + (reg.pulmonary_alerts || []).length;
+  const tabs = [
+    ["ddi", "Interactions", (r.ddi_alerts || []).length + (r.nice_alerts || []).length, () => tabDDI(r)],
+    ["pt", "Patient-specific", patientCount, () => tabPatient(reg)],
+    ["organ", "Organ toxicity", organCount, () => tabOrgan(reg)],
+    ["cardio", "QT & Serotonin", null, () => tabCardio(reg)],
+    ["pk", "PK & Enzymes", null, () => tabPK(r)],
+    ["tg", "Targets & Pathways", (r.shared_targets || []).length, () => tabTargets(r)],
+    ["inv", "Ingredients", (r.active_ingredient_inventory || []).length, () => tabInventory(r)],
+    ["ref", "References", (r.references_cited || []).length, () => tabRefs(r)],
+  ];
+  $("sc-rTabs").innerHTML = tabs.map((t, k) => `<button class="tab ${k ? "" : "on"}" data-k="${k}">${esc(t[1])}${t[2] != null ? `<i>${t[2]}</i>` : ""}</button>`).join("");
+  const show = (k) => {
+    $("sc-rTabs").querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", +b.dataset.k === k));
+    $("sc-rBody").innerHTML = tabs[k][3](); $("sc-rBody").scrollTop = 0;
+  };
+  $("sc-rTabs").querySelectorAll(".tab").forEach((b) => b.onclick = () => show(+b.dataset.k));
+  show(0);
+  $("sc-results").classList.add("open");
+}
+
+function tabDDI(r) {
+  const d = (r.ddi_alerts || []).map((a) => card(a.severity,
+    `${esc(a.drug_a)} + ${esc(a.drug_b)}`,
+    `${esc(a.pathway_or_class || "")} · Evidence ${esc(a.evidence_grade || "—")} · ${esc([...(a.drug_a_brands||[]), ...(a.drug_b_brands||[])].join(", "))}`,
+    P("Effect", a.expected_effect) + P("Management", a.clinical_management) + P("Basis", a.evidence_basis))).join("");
+  const n = (r.nice_alerts || []).map((a) => card(a.severity,
+    esc(a.rule_name), `NICE NG5 · ${esc(a.category)} · ${esc((a.matched_ingredients || []).join(", "))}`,
+    P("Why", a.clinical_rationale) + P("Action", a.recommended_action) + P("Details", a.details) + (a.mitigated ? P("Mitigated", a.mitigation_note) : ""))).join("");
+  return (d || empty("No interaction rule matched. This is not proof that the combination is safe.")) +
+         (n ? `<h3 style="margin:16px 0 8px">Prescribing review rules</h3>${n}` : "");
+}
+
+function tabPatient(reg) {
+  const renal = (reg.renal_alerts || []).map((a) => card(a.severity, `${esc(a.generic_name)} · Kidney`,
+    `eGFR ${esc(a.patient_egfr)} (threshold ${esc(a.threshold_egfr)}) · ${esc(a.action_type)}`,
+    P("Dosing", a.dosing_guidance) + P("Why", a.clinical_rationale))).join("");
+  const unv = (reg.renal_unverified_drugs || []).length
+    ? `<div class="banner" style="margin:0 0 10px">Kidney rules exist but eGFR was not entered for: ${(reg.renal_unverified_drugs || []).map((u) => esc(u.generic_name)).join(", ")}</div>` : "";
+  const preg = (reg.pregnancy_alerts || []).map((a) => card(a.severity, `${esc(a.generic_name)} · Pregnancy`,
+    `${esc(a.risk_level)} · ${esc(a.trimester_scope || "")}`,
+    P("Fetal risk", a.fetal_risk_summary) + P("Lactation", a.lactation_note) + P("Management", a.clinical_management))).join("");
+  const pul = (reg.pulmonary_alerts || []).map((a) => card(a.severity, `${esc(a.generic_name)} · Lungs`,
+    esc(a.subtype || ""), P("Mechanism", a.mechanism) + P("Monitoring", a.monitoring_guidance))).join("");
+  return unv + (renal + preg + pul || empty("No patient-specific alerts. Enter eGFR, pregnancy or asthma/COPD status to check them."));
+}
+
+function tabOrgan(reg) {
+  const act = reg.organ_actionable_by_system || {};
+  const ref = reg.organ_reference_by_system || {};
+  const keys = (o) => Object.keys(o).filter((k) => (o[k] || []).length);
+  const block = (rows) => rows.map((a) => card(a.risk_tier, esc(a.generic_name),
+    esc([a.subtype, a.evidence_source].filter(Boolean).join(" · ")),
+    (a.why_flagged ? `<p><b>Flagged because:</b> ${a.why_flagged.map(esc).join("; ")}</p>` : "") +
+    P("Mechanism", a.mechanism) + P("Higher risk if", a.patient_modifiers) + P("Monitor", a.monitoring_guidance))).join("");
+
+  const aKeys = keys(act), rKeys = keys(ref);
+  let html = aKeys.length
+    ? aKeys.map((k) => `<h3 style="margin:12px 0 8px">${esc(k.replace(/_/g, " "))}</h3>${block(act[k])}`).join("")
+    : empty("No organ-specific rule matched for this patient.");
+
+  const rCount = rKeys.reduce((n, k) => n + ref[k].length, 0);
+  if (rCount) {
+    html += `<button class="tab" id="sc-refToggle" style="margin:14px 0 8px">Show ${rCount} background organ-profile entries (${rKeys.length} systems)</button>
+      <div id="sc-refBox" style="display:none">${rKeys.map((k) => `<h3 style="margin:12px 0 8px;color:var(--muted)">${esc(k.replace(/_/g, " "))}</h3>${block(ref[k])}`).join("")}</div>`;
+    setTimeout(() => {
+      const b = $("sc-refToggle"), box = $("sc-refBox");
+      if (b) b.onclick = () => {
+        const open = box.style.display === "none";
+        box.style.display = open ? "block" : "none";
+        b.textContent = open ? "Hide background organ-profile entries" : `Show ${rCount} background organ-profile entries (${rKeys.length} systems)`;
+      };
+    }, 0);
+  }
+  return html;
+}
+
+function tabCardio(reg) {
+  const qt = reg.qt_assessment || {}, se = reg.serotonin_assessment || {};
+  const items = (arr) => (arr || []).map((i) => `<li>${esc(i.generic_name || i.name || JSON.stringify(i))}${i.risk_category ? " · " + esc(i.risk_category.replace(/_/g, " ")) : ""}${i.clinical_guidance ? `<div style="color:var(--muted)">${esc(i.clinical_guidance)}</div>` : ""}</li>`).join("");
+  return card(qt.risk_tier, "QT prolongation", `${esc(qt.drug_count || 0)} drug(s) with QT risk`,
+      (qt.items && qt.items.length ? `<ul>${items(qt.items)}</ul>` : "") + P("Guidance", qt.guidance)) +
+    card(se.risk_tier, "Serotonin syndrome", `${esc(se.drug_count || 0)} serotonergic drug(s)${se.has_maoi ? " · includes an MAOI" : ""}`,
+      (se.items && se.items.length ? `<ul>${items(se.items)}</ul>` : "") + P("Guidance", se.guidance));
+}
+
+function tabPK(r) {
+  const inv = r.active_ingredient_inventory || [];
+  const rows = inv.flatMap((u) => (u.pk_mechanisms || []).map((m) =>
+    `<tr><td><b>${esc(u.generic_name)}</b></td><td>${esc(m.pathway_name)} <span style="color:var(--muted)">${esc(m.pathway_type || "")}</span></td><td>${esc(m.role || "")}</td><td>${esc(m.potency_or_class || "")}</td><td>${esc(m.auc_change_band || "")}</td></tr>
+     ${m.clinical_note ? `<tr><td></td><td colspan="4" style="color:var(--muted)">${esc(m.clinical_note)}</td></tr>` : ""}`));
+  return rows.length
+    ? `<div class="card"><table class="mini"><tr><th>Drug</th><th>Enzyme / transporter</th><th>Role</th><th>Strength</th><th>AUC change</th></tr>${rows.join("")}</table></div>`
+    : empty("No pharmacokinetic pathway data for these ingredients.");
+}
+
+function tabTargets(r) {
+  const t = (r.shared_targets || []).map((x) => card(null, `${esc(x.target_name)} <span style="color:var(--muted);font-weight:400">${esc(x.primary_gene_symbol || "")}</span>`,
+    `${esc(x.target_class || "")} · ${esc(x.interaction_pattern || "")}`,
+    `<p>${(x.drugs || []).map((d) => esc(d.generic_name) + (d.action_type ? " (" + esc(d.action_type) + ")" : "")).join(" · ")}</p>`)).join("");
+  const p = (r.shared_pathways || []).map((x) => `<li>${esc(x.pathway_name)} · ${esc(x.drug_count)} drugs</li>`).join("");
+  return (t || empty("No protein targets shared between these drugs.")) +
+    (p ? `<div class="card"><h3>Shared Reactome pathways</h3><ul>${p}</ul></div>` : "");
+}
+
+function tabInventory(r) {
+  const inv = r.active_ingredient_inventory || [];
+  if (!inv.length) return empty("No active ingredients resolved.");
+  return `<div class="card"><table class="mini"><tr><th>Ingredient</th><th>ATC</th><th>Total strength</th><th>From</th><th></th></tr>${
+    inv.map((u) => `<tr><td><b>${esc(u.generic_name)}</b></td><td>${esc(u.primary_atc || "")}<br><span style="color:var(--muted)">${esc(u.atc_class || "")}</span></td><td>${esc(u.combined_unit_strength)}</td><td>${esc((u.brands || []).join(", "))}</td><td>${u.is_duplicate ? sevTag("Major") + "Duplicate" : ""} ${u.is_nti ? sevTag("Moderate") + "Narrow therapeutic index" : ""}</td></tr>`).join("")
+  }</table></div>`;
+}
+
+function tabRefs(r) {
+  const refs = r.references_cited || [];
+  return refs.length ? `<div class="card"><ul>${refs.map((x) => `<li>${esc(x.ref_code || "")} · ${esc(x.citation_text || x.title || "")}${x.url ? ` · <a href="${esc(x.url)}" target="_blank" rel="noopener">link</a>` : ""}</li>`).join("")}</ul></div>` : empty("No references cited.");
+}
+
+for (let i = 0; i < ROWS; i++) rows.push(makeRow(i));
+refresh();
+
+  window.ARPA_SCREENS = window.ARPA_SCREENS || {};
+  window.ARPA_SCREENS["scribe"] = { show: null };
+  })();
+  </script>
+  <!-- Rx Pad (was static/pad.html + pad.js) -->
+  <script>
+  (function () {
+  "use strict";
+  const ROOT = document.querySelector("#screen-rxpad .pad-root");
+/* ARPA prescribing pad.
+   Safety rules this UI must honour (CLAUDE.md):
+     - nothing is accepted without the prescriber tapping a candidate
+     - no "LOW risk" anywhere; NO_RULE_MATCHED and coverage gaps are shown
+     - anything unresolved or any check that could not run is said loudly
+     - every string from the database is escaped before it reaches the DOM   */
+
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const MARKS = {
+  Contraindicated: { cls: "contra", svg: '<svg class="mark" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5.5" fill="currentColor"/></svg>' },
+  Major:           { cls: "major",  svg: '<svg class="mark" viewBox="0 0 12 12"><path d="M6 .8 11.6 11H.4z" fill="currentColor"/></svg>' },
+  Moderate:        { cls: "mod",    svg: '<svg class="mark" viewBox="0 0 12 12"><path d="M6 .6 11.4 6 6 11.4.6 6z" fill="currentColor"/></svg>' },
+  Minor:           { cls: "mod",    svg: '<svg class="mark" viewBox="0 0 12 12"><path d="M6 .6 11.4 6 6 11.4.6 6z" fill="currentColor"/></svg>' },
+  Info:            { cls: "info",   svg: '<svg class="mark" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.8" fill="none" stroke="currentColor" stroke-width="2"/></svg>' },
+};
+const mark = (sev) => (MARKS[sev] || MARKS.Info).svg;
+const sevCls = (sev) => (MARKS[sev] || MARKS.Info).cls;
+
+/* ---------------------------------------------------------------- state */
+const S = {
+  view: "pad",                 // pad | detail | sign
+  patient: { name: "", age: null, sex: "", weight_kg: null, egfr: null,
+             hepatic_status: "normal", pregnancy_status: "Not applicable",
+             has_asthma_copd: false, potassium_meq_l: null, allergies: "" },
+  meds: [],                    // {input, label, kind, product_id, composition, dosing}
+  audit: null,
+  busy: false,
+  mode: "pen",                 // pen | keyboard
+  cands: null,                 // {readings, candidates, note}
+  tab: "inter",
+  decisions: {},               // alertKey -> {action, note}
+  detailKey: null,
+};
+
+const alertKey = (a) => `${a.drug_a}|${a.drug_b}`;
+const api = async (path, body) => {
+  const r = await fetch(path, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let data = null;
+  try { data = await r.json(); } catch (_) { /* empty body */ }
+  if (!r.ok) {
+    const d = data && data.detail;
+    throw new Error(typeof d === "string" ? d : (d ? JSON.stringify(d) : "HTTP " + r.status));
+  }
+  return data;
+};
+let toastTimer = null;
+function toast(msg) {
+  ROOT.querySelectorAll(".toast").forEach((t) => t.remove());
+  const el = document.createElement("div");
+  el.className = "toast"; el.textContent = msg;
+  ROOT.appendChild(el);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.remove(), 3800);
+}
+
+/* ------------------------------------------------------------- patient */
+function patientContext() {
+  const p = S.patient;
+  return {
+    age: p.age, egfr: p.egfr, hepatic_status: p.hepatic_status,
+    pregnancy_status: p.pregnancy_status, has_asthma_copd: p.has_asthma_copd,
+    potassium_meq_l: p.potassium_meq_l,
+    // Split on commas and slashes: prescribers write "sulfa, penicillin".
+    allergies: (p.allergies || "").split(/[,;/]+/).map((s) => s.trim()).filter(Boolean),
+  };
+}
+function patientLine() {
+  const p = S.patient, bits = [];
+  if (p.age != null) bits.push(p.age + " y");
+  if (p.sex) bits.push(p.sex);
+  if (p.weight_kg != null) bits.push(p.weight_kg + " kg");
+  return bits.join(", ");
+}
+
+/* --------------------------------------------------------------- audit */
+async function runAudit() {
+  if (!S.meds.length) { S.audit = null; render(); return; }
+  S.busy = true; render();
+  try {
+    S.audit = await api("/api/audit-prescription", {
+      medicines: S.meds.map((m) => m.input),
+      confirmed_items: S.meds.map((m) => ({ name: m.input, kind: m.kind, product_id: m.product_id })),
+      live_sync: false,
+      patient_context: patientContext(),
+    });
+  } catch (e) {
+    toast("Safety check failed: " + e.message);
+    S.audit = null;
+  } finally { S.busy = false; render(); }
+}
+
+/* ------------------------------------------------- medicine resolution */
+async function sendStrokes(dataUrl) {
+  S.busy = true; render();
+  try {
+    const res = await api("/api/scribe/recognize", { image: dataUrl });
+    S.cands = { readings: res.readings || [], candidates: res.candidates || [] };
+    if (!S.cands.candidates.length) {
+      S.cands.note = S.cands.readings.length
+        ? "Read as “" + S.cands.readings.join("”, “") + "”, but no medicine in the database matches. Try the keyboard."
+        : "Nothing was read from that line. Write it again, or use the keyboard.";
+    }
+  } catch (e) {
+    S.cands = { readings: [], candidates: [], note: e.message };
+  } finally { S.busy = false; render(); }
+}
+async function sendTyped(text) {
+  S.busy = true; render();
+  try {
+    const res = await api("/api/scribe/match", { text });
+    S.cands = { readings: res.readings || [text], candidates: res.candidates || [] };
+    if (!S.cands.candidates.length) S.cands.note = "No medicine in the database matches “" + text + "”.";
+  } catch (e) {
+    S.cands = { readings: [text], candidates: [], note: e.message };
+  } finally { S.busy = false; render(); }
+}
+function confirmCandidate(i) {
+  const c = S.cands.candidates[i];
+  if (!c) return;
+  S.meds.push({
+    input: c.label, label: c.label, kind: c.kind, product_id: c.product_id,
+    composition: c.composition || "", dosing: "",
+  });
+  S.cands = null;
+  clearCanvas();
+  runAudit();
+}
+function removeMed(i) { S.meds.splice(i, 1); S.cands = null; runAudit(); }
+
+/* --------------------------------------------------- alerts for a drug */
+function alertsFor(label) {
+  if (!S.audit) return [];
+  const name = (label || "").toLowerCase();
+  const hit = (a) => {
+    const names = [a.drug_a, a.drug_b].map((x) => (x || "").toLowerCase());
+    const brands = [].concat(a.drug_a_brands || [], a.drug_b_brands || [])
+      .map((x) => (x || "").toLowerCase());
+    return names.some((n) => name.includes(n) || n.includes(name)) ||
+           brands.some((b) => b === name);
+  };
+  return (S.audit.ddi_alerts || []).filter(hit);
+}
+function worstFor(label) {
+  const order = ["Contraindicated", "Major", "Moderate", "Minor"];
+  const list = alertsFor(label);
+  for (const sev of order) if (list.some((a) => a.severity === sev)) return sev;
+  return null;
+}
+
+/* ================================================================ views */
+function topBar(right) {
+  const p = S.patient;
+  return `<div class="top">
+    <span class="brand">ARPA</span>
+    ${p.name ? `<span class="pname">${esc(p.name)}</span>` : ""}
+    ${patientLine() ? `<span class="pmeta">${esc(patientLine())}</span>` : ""}
+    ${p.egfr != null ? `<span class="chip">eGFR ${esc(p.egfr)}</span>` : ""}
+    ${p.hepatic_status ? `<span class="pmeta">Liver ${esc(p.hepatic_status)}</span>` : ""}
+    ${p.allergies ? `<span class="allergy">Allergy: ${esc(p.allergies)}</span>` : ""}
+    <button class="linklike" data-act="patient">${p.name ? "Edit patient" : "Add patient"}</button>
+    <span class="spacer"></span>${right}
+  </div>`;
+}
+
+function medRow(m, i) {
+  const sev = worstFor(m.label);
+  const n = alertsFor(m.label).length;
+  const badge = sev
+    ? `<button class="sev sev-${sevCls(sev)}" data-act="open-first" data-i="${i}">${mark(sev)}${esc(sev)}</button>`
+    : (S.audit ? `<span class="tiny">no rule matched</span>` : "");
+  return `<div class="row" data-i="${i}">
+    <div class="rowmain">
+      <div class="hand">${esc(m.input)}</div>
+      <div><span class="resolved">${esc(m.label)}</span>
+        ${m.composition ? `<span class="dosing"> · ${esc(m.composition)}</span>` : ""}</div>
+      ${n > 1 ? `<div class="tiny">Involved in ${n} alerts</div>` : ""}
+    </div>
+    <div class="rowright">
+      ${badge}
+      <button class="chgbtn" data-act="remove" data-i="${i}">Remove</button>
+    </div>
+  </div>`;
+}
+
+function candsBlock() {
+  if (!S.cands) return "";
+  const c = S.cands;
+  if (!c.candidates.length) {
+    return `<div class="cands"><div class="candhead">${esc(c.note || "No match.")}</div>
+      <button class="btn" data-act="dismiss">Dismiss</button></div>`;
+  }
+  return `<div class="cands">
+    <div class="candhead">Read as <b>${esc((c.readings || []).join("”, “"))}</b> — tap the right one. Nothing is added until you do.</div>
+    <div class="chiprow">${c.candidates.map((x, i) => `
+      <button class="cand${x.near_miss || x.match_score < 0.6 ? " low" : ""}" data-act="confirm" data-i="${i}">
+        <b>${esc(x.label)}</b>
+        <span class="c2">${esc(x.composition || x.dosage_form || "")}${x.manufacturer ? " · " + esc(x.manufacturer) : ""}</span>
+        ${x.near_miss || x.match_score < 0.6 ? '<span class="lowtag">low confidence</span>' : ""}
+      </button>`).join("")}
+    </div>
+    <div style="margin-top:10px"><button class="btn" data-act="dismiss">None of these</button></div>
+  </div>`;
+}
+
+function safetyPanel() {
+  const a = S.audit;
+  if (!a) return `<div class="empty">${S.meds.length ? "Checking…" : "Write a medicine to begin."}</div>`;
+
+  let warn = "";
+  // Allergy findings go first and are never collapsed: a drug from a class the
+  // patient reacted to is the most actionable thing on this screen.
+  const alg = a.allergy || {};
+  for (const al of alg.alerts || []) {
+    warn += `<div class="alert a-${sevCls(al.severity)}" style="margin-bottom:12px">
+      <div class="a-title sev-${sevCls(al.severity)}">${mark(al.severity)}
+        <span style="color:var(--ink)">Allergy: ${esc(al.generic_name)}</span></div>
+      <div class="a-body">${esc(al.clinical_management)}</div>
+      ${al.kind === "cross_class" ? '<div class="tiny">Different class \u2014 possible cross-reactivity, your judgement</div>' : ""}
+      ${!al.reviewed_by ? '<div class="tiny">This allergy rule has not been reviewed by a clinician yet</div>' : ""}
+    </div>`;
+  }
+  if ((alg.unmatched_terms || []).length)
+    warn += `<div class="warnbox"><b>Allergy not understood:</b> ${esc(alg.unmatched_terms.join(", "))}.
+      ARPA could not map this to a drug class, so <b>nothing was checked against it</b>.</div>`;
+  if (alg.table_missing)
+    warn += `<div class="warnbox"><b>Allergy checking is not available</b> — the allergy tables are not loaded.
+      The allergies shown above were not checked.</div>`;
+
+  if ((a.unresolved_medicines || []).length)
+    warn += `<div class="warnbox"><b>Not analysed:</b> ${esc(a.unresolved_medicines.join(", "))}. These were not checked at all.</div>`;
+  if ((a.checks_skipped || []).length)
+    warn += `<div class="warnbox"><b>Checks that could not run:</b> ${
+      esc(a.checks_skipped.map((c) => c.label || c.table || c).join(", "))}. This result is incomplete.</div>`;
+  if (a.overall_risk === "NO_RULE_MATCHED")
+    warn += `<div class="warnbox"><b>No rule matched.</b> ARPA stores known dangers only — this is not a statement that the combination is safe.</div>`;
+  if (a.overall_risk === "NOT_ASSESSED")
+    warn += `<div class="warnbox"><b>Not assessed.</b> Nothing could be resolved, so no check ran.</div>`;
+
+  // A patient-context gap is worth saying on every tab, not only the Organs
+  // one: the prescriber entered an eGFR and is entitled to know which of these
+  // drugs that eGFR was actually used against.
+  const c0 = a.coverage || {};
+  const ctxGaps = (c0.no_renal_record || []).length + (c0.no_qt_serotonin_record || []).length
+                + (c0.no_pregnancy_record || []).length;
+  if (ctxGaps && S.tab !== "organs")
+    warn += `<div class="warnbox"><b>Patient-specific checks are incomplete.</b>
+      Some of these medicines have no kidney, QT or pregnancy record in ARPA.
+      Open the Organs tab to see which.</div>`;
+
+  let body = "";
+  if (S.tab === "inter") {
+    const list = a.ddi_alerts || [];
+    body = list.length ? list.map((al) => {
+      const k = alertKey(al), d = S.decisions[k];
+      return `<div class="alert a-${sevCls(al.severity)}">
+        <div class="a-title sev-${sevCls(al.severity)}">${mark(al.severity)}
+          <span style="color:var(--ink)">${esc(al.drug_a)} with ${esc(al.drug_b)}</span></div>
+        <div class="a-body">${esc(al.expected_effect || "")} ${esc(al.clinical_management || "")}</div>
+        ${d ? `<div class="decided">✓ ${esc(d.action)}</div>` : `<div class="a-acts">
+            <button class="btn btn-danger" data-act="detail" data-k="${esc(k)}">See options</button>
+            <button class="btn btn-ghost" data-act="ack" data-k="${esc(k)}">Acknowledge</button>
+          </div>`}
+      </div>`;
+    }).join("") : `<div class="empty">No interaction rule matched these medicines. That is not the same as safe.</div>`;
+
+    const gaps = (a.coverage && a.coverage.pairs_without_rule) || [];
+    if (gaps.length) body += `<div class="warnbox"><b>${gaps.length} pair(s) have no rule in ARPA:</b> ${
+      esc(gaps.slice(0, 6).map((p) => `${p.drug_a} + ${p.drug_b}`).join("; "))}${gaps.length > 6 ? "…" : ""}</div>`;
+
+  } else if (S.tab === "organs") {
+    const r = a.phase6_registries || {};
+    const groups = [["Kidney (eGFR)", r.renal_alerts], ["Pregnancy", r.pregnancy_alerts],
+                    ["Lung", r.pulmonary_alerts]];
+    body = groups.map(([t, items]) => (items && items.length) ? `<div class="alert a-${
+      sevCls((items[0] || {}).severity)}"><div class="a-title">${mark((items[0] || {}).severity)}
+      <span>${esc(t)}</span></div><div class="a-body">${items.map((i) =>
+        esc(i.clinical_management || i.guidance || i.generic_name || "")).join("<br>")}</div></div>` : "").join("")
+      || `<div class="empty">No organ-specific rule matched.</div>`;
+
+    // The registries are thin: at the last count 33 of 4,840 ingredients had a
+    // kidney threshold, 52 a QT entry, 39 a pregnancy record. So for most drugs
+    // "no alert" means ARPA HAS NOTHING ON FILE, not that the drug is fine --
+    // and this panel sits next to a header showing the patient's eGFR, which
+    // makes the silence read as reassurance. Name the drugs that were not
+    // checked, every time.
+    const cov = a.coverage || {};
+    const gapLists = [
+      ["kidney dose rule", cov.no_renal_record],
+      ["QT / serotonin entry", cov.no_qt_serotonin_record],
+      ["pregnancy record", cov.no_pregnancy_record],
+    ].filter(([, list]) => (list || []).length);
+    body += gapLists.map(([what, list]) => `<div class="warnbox">
+      <b>No ${esc(what)} on file for:</b> ${esc(list.join(", "))}.
+      These drugs were <b>not</b> checked for this. Absence of an alert is not a safety finding.
+    </div>`).join("");
+
+  } else {
+    const t = (a.summary || {});
+    body = `<div class="alert a-info"><div class="a-title">${mark("Info")}<span>Pharmacokinetics</span></div>
+      <div class="a-body">${t.molecular_targets_count || 0} molecular targets, ${
+      t.shared_target_overlaps || 0} shared target overlap(s), ${
+      t.shared_reactome_pathways || 0} shared pathway(s).<br>
+      QT: ${esc(t.qt_risk_tier || "—")} · Serotonin: ${esc(t.serotonin_risk_tier || "—")}</div></div>`;
+  }
+
+  const n = (a.ddi_alerts || []).length;
+  const organs = (a.summary || {}).organ_systems_flagged || 0;
+  return `<div class="phead"><h2 class="ptitle">Safety check</h2>
+      <span class="tiny">${S.busy ? "Checking…" : "Updated as you write"}</span></div>
+    <div class="tiny" style="margin:-8px 0 12px">Ruleset ${esc(a.ruleset_version || "unknown")} · overall ${esc(a.overall_risk || "—")}</div>
+    ${warn}
+    <div class="tabs">
+      <button data-act="tab" data-t="inter" class="${S.tab === "inter" ? "on" : ""}">Interactions ${n}</button>
+      <button data-act="tab" data-t="organs" class="${S.tab === "organs" ? "on" : ""}">Organs ${organs}</button>
+      <button data-act="tab" data-t="pk" class="${S.tab === "pk" ? "on" : ""}">PK and PD</button>
+    </div>${body}`;
+}
+
+function viewPad() {
+  return topBar(`<button class="btn btn-primary" data-act="sign" ${S.meds.length ? "" : "disabled"}>Review and sign</button>`) + `
+  <div class="wrap">
+    <div class="left">
+      <div class="rxhead"><span class="rxglyph">&#8478;</span>
+        <div><div class="rxtitle">New prescription</div>
+          <div class="rxsub">${new Date().toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</div></div>
+        <span class="spacer"></span>
+        <span class="tiny">${S.meds.length} medicine${S.meds.length === 1 ? "" : "s"} confirmed</span>
+      </div>
+      <div id="pad-rows"><svg id="pad-connectors"></svg>
+        ${S.meds.map(medRow).join("")}
+        ${candsBlock()}
+        <div class="writearea">
+          ${S.mode === "pen"
+            ? `<div class="padwrap"><canvas id="pad-pad"></canvas>
+                 ${S.meds.length || S.cands ? "" : '<div class="padhint hand">Write the next medicine here</div>'}</div>`
+            : `<input id="pad-typebox" placeholder="Type a medicine name, then Enter" autocomplete="off">`}
+        </div>
+      </div>
+      <div class="tools">
+        <div class="seg">
+          <button data-act="mode" data-m="pen" class="${S.mode === "pen" ? "on" : ""}">Pen</button>
+          <button data-act="mode" data-m="keyboard" class="${S.mode === "keyboard" ? "on" : ""}">Keyboard</button>
+        </div>
+        ${S.mode === "pen" ? `<button class="btn" data-act="undo">Undo stroke</button>
+          <button class="btn btn-primary" data-act="read">Read this line</button>` : ""}
+        <span class="spacer"></span>
+        <span class="tiny">Lines in the margin join medicines that interact</span>
+      </div>
+    </div>
+    <div class="right">${safetyPanel()}</div>
+  </div>`;
+}
+
+function viewDetail() {
+  const a = (S.audit.ddi_alerts || []).find((x) => alertKey(x) === S.detailKey);
+  if (!a) { S.view = "pad"; return viewPad(); }
+  const p = S.patient, why = [];
+  if (p.age != null && p.age >= 65) why.push(["Age " + p.age, "Over 65 raises the risk of this interaction"]);
+  if (p.egfr != null && p.egfr < 60) why.push(["eGFR " + p.egfr, "Reduced clearance adds to the build-up"]);
+  if (p.hepatic_status && p.hepatic_status !== "normal") why.push(["Liver " + p.hepatic_status, "Hepatic clearance is reduced"]);
+
+  return topBar(`<button class="btn" data-act="back">Back to prescription</button>`) + `
+  <div class="detail">
+    <div class="dmain">
+      <div class="sevlabel sev-${sevCls(a.severity)}">${mark(a.severity)}${esc(a.severity)}</div>
+      <h1 class="dtitle">${esc(a.drug_a)} with ${esc(a.drug_b)}</h1>
+      <p class="dlede">${esc(a.clinical_management || "")}</p>
+
+      <h3 class="sec">How it happens</h3>
+      <div class="mech">
+        <div class="mbox"><b>${esc(a.drug_a)}</b><span class="m2">${esc((a.drug_a_brands || []).join(", "))}</span></div>
+        <span class="marrow">→ ${esc(a.pathway_or_class || "affects")} →</span>
+        <div class="mbox"><b>${esc(a.drug_b)}</b><span class="m2">${esc((a.drug_b_brands || []).join(", "))}</span></div>
+      </div>
+      <div class="mout"><b>${esc(a.expected_effect || "")}</b></div>
+
+      ${why.length ? `<h3 class="sec" style="margin-top:28px">Why the risk is higher for this patient</h3>
+        <div class="why">${why.map(([t, s]) => `<div class="whycol"><b>${esc(t)}</b><span>${esc(s)}</span></div>`).join("")}</div>` : ""}
+    </div>
+    <div class="dside">
+      <h2 class="ptitle" style="margin-bottom:14px">Your options</h2>
+      <table class="opts"><tr><th>Field</th><th>Value</th></tr>
+        <tr><td><b>Action</b></td><td>${esc(a.actionability || "—")}</td></tr>
+        <tr><td><b>Evidence</b></td><td>${esc(a.evidence_grade || "—")}</td></tr>
+        <tr><td><b>Mechanism</b></td><td>${esc(a.pathway_or_class || "—")}</td></tr>
+      </table>
+      <div class="stack">
+        <button class="btn btn-primary" data-act="decide" data-k="${esc(alertKey(a))}" data-d="Changed: ${esc(a.actionability || "acted on")}">${esc(a.actionability || "Act on this")}</button>
+        <button class="btn" data-act="decide" data-k="${esc(alertKey(a))}" data-d="Acknowledged, prescribing unchanged">Acknowledge and keep as prescribed</button>
+      </div>
+      <div class="srcnote">Source: ${esc(a.ref_code || "ARPA clinical registry")}. ARPA stores known dangers only; it never reports a combination as safe.</div>
+    </div>
+  </div>`;
+}
+
+function viewSign() {
+  const a = S.audit || {};
+  const decided = Object.entries(S.decisions);
+  const pending = (a.ddi_alerts || []).filter((x) => !S.decisions[alertKey(x)]);
+  return topBar(`<button class="btn" data-act="back">Back to edit</button>`) + `
+  <div class="detail">
+    <div class="dmain">
+      <div class="paper">
+        <div class="clinic"><div><b>[CLINIC NAME]</b><div class="tiny">[Address, phone]</div></div>
+          <div style="text-align:right"><b>Dr. [YOUR NAME]</b><div class="tiny">Reg. no. [NUMBER]</div></div></div>
+        <div class="ptline"><div><b>${esc(S.patient.name || "[Patient]")}</b>${
+          patientLine() ? ", " + esc(patientLine()) : ""}</div>
+          <div>${new Date().toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</div></div>
+        <div class="tiny">${S.patient.egfr != null ? "eGFR " + esc(S.patient.egfr) + ". " : ""}${
+          S.patient.allergies ? "Allergy: " + esc(S.patient.allergies) + "." : ""}</div>
+        <div class="rxglyph" style="margin-top:14px">&#8478;</div>
+        <table class="rx"><tr><th>Medicine</th><th>Composition</th><th>Note</th></tr>
+          ${S.meds.map((m) => `<tr><td><b>${esc(m.label)}</b></td><td>${esc(m.composition || "")}</td>
+            <td>${esc((S.decisions[Object.keys(S.decisions).find((k) => k.toLowerCase().includes(m.label.toLowerCase().split(" ")[0])) || ""] || {}).action || "")}</td></tr>`).join("")}
+        </table>
+        <div class="signbox">Sign here with the stylus</div>
+      </div>
+    </div>
+    <div class="dside">
+      <h2 class="ptitle">Before you sign</h2>
+      <p class="tiny">${(a.ddi_alerts || []).length} alert(s). Each decision is saved with the prescription.</p>
+      ${(a.ddi_alerts || []).map((al) => {
+        const d = S.decisions[alertKey(al)];
+        return `<div class="decision"><span class="sev-${sevCls(al.severity)}">${mark(al.severity)}</span>
+          <div><b>${esc(al.drug_a)} with ${esc(al.drug_b)}</b>
+          <span>${d ? esc(d.action) : "No decision recorded yet"}</span></div></div>`;
+      }).join("") || `<div class="empty">No interaction rule matched.</div>`}
+      ${pending.length ? `<div class="warnbox" style="margin-top:14px"><b>${pending.length} alert(s) have no decision.</b> Record a decision for each before signing.</div>` : ""}
+      <div class="stack" style="margin-top:18px">
+        <button class="btn btn-primary" data-act="signnow" ${pending.length ? "disabled" : ""}>Sign and send to pharmacy</button>
+        <button class="btn" data-act="print">Print</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ------------------------------------------------------------ canvas */
+let strokes = [], drawing = false, cv = null, ctx = null;
+function initCanvas() {
+  cv = document.getElementById("pad-pad");
+  if (!cv) return;
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  cv.width = r.width * dpr; cv.height = r.height * dpr;
+  ctx = cv.getContext("2d"); ctx.scale(dpr, dpr);
+  ctx.lineWidth = 2.4; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#1e3a8a";
+  redraw();
+  const pos = (e) => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  cv.addEventListener("pointerdown", (e) => {
+    drawing = true; cv.setPointerCapture(e.pointerId); strokes.push([pos(e)]); e.preventDefault();
+  });
+  cv.addEventListener("pointermove", (e) => {
+    if (!drawing) return;
+    strokes[strokes.length - 1].push(pos(e)); redraw(); e.preventDefault();
+  });
+  const end = () => { drawing = false; };
+  cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+}
+function redraw() {
+  if (!ctx) return;
+  const r = cv.getBoundingClientRect();
+  ctx.clearRect(0, 0, r.width, r.height);
+  for (const s of strokes) {
+    ctx.beginPath();
+    s.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.stroke();
+  }
+}
+function clearCanvas() { strokes = []; redraw(); }
+
+/* --------------------------------------------- connectors in the margin */
+function drawConnectors() {
+  const svg = document.getElementById("pad-connectors");
+  if (!svg || !S.audit) return;
+  const host = document.getElementById("pad-rows");
+  svg.setAttribute("height", host.scrollHeight);
+  svg.innerHTML = "";
+  const rows = [...host.querySelectorAll(".row")];
+  const top = host.getBoundingClientRect().top - host.scrollTop;
+  let lane = 0;
+  for (const al of (S.audit.ddi_alerts || []).slice(0, 4)) {
+    const idx = rows.map((r, i) => [r, i])
+      .filter(([r]) => {
+        const name = S.meds[+r.dataset.i].label.toLowerCase();
+        return [al.drug_a, al.drug_b].some((d) => name.includes((d || "").toLowerCase()) ||
+               (d || "").toLowerCase().includes(name));
+      }).map(([r]) => r);
+    if (idx.length < 2) continue;
+    const ys = idx.map((r) => { const b = r.getBoundingClientRect(); return b.top - top + b.height / 2; });
+    const y1 = Math.min(...ys), y2 = Math.max(...ys);
+    const x = 30 - lane * 9;
+    const colour = al.severity === "Contraindicated" ? "#a4111f"
+                 : al.severity === "Major" ? "#c2410c" : "#a16207";
+    const dash = al.severity === "Moderate" ? ' stroke-dasharray="5 4"' : "";
+    svg.insertAdjacentHTML("beforeend",
+      `<path d="M${x + 8} ${y1} H${x} V${y2} H${x + 8}" fill="none" stroke="${colour}" stroke-width="2"${dash}/>`);
+    lane++;
+  }
+}
+
+/* ---------------------------------------------------------- patient dlg */
+function patientDialog() {
+  const p = S.patient;
+  const dlg = document.createElement("dialog");
+  dlg.innerHTML = `<form method="dialog" class="dlg"><h3>Patient</h3>
+    <label class="fld"><span>Name</span><input name="name" value="${esc(p.name)}"></label>
+    <label class="fld"><span>Age (years)</span><input name="age" type="number" min="0" max="120" value="${p.age ?? ""}"></label>
+    <label class="fld"><span>Sex</span><select name="sex">
+      <option value="">—</option><option${p.sex === "male" ? " selected" : ""}>male</option>
+      <option${p.sex === "female" ? " selected" : ""}>female</option></select></label>
+    <label class="fld"><span>Weight (kg)</span><input name="weight_kg" type="number" min="0" max="300" value="${p.weight_kg ?? ""}"></label>
+    <label class="fld"><span>eGFR</span><input name="egfr" type="number" min="0" max="200" value="${p.egfr ?? ""}"></label>
+    <label class="fld"><span>Liver</span><select name="hepatic_status">
+      ${["normal", "abnormal", "unknown"].map((v) => `<option${p.hepatic_status === v ? " selected" : ""}>${v}</option>`).join("")}
+    </select></label>
+    <label class="fld"><span>Pregnancy</span><select name="pregnancy_status">
+      ${["Not applicable", "Not pregnant", "Pregnant", "Unknown"].map((v) => `<option${p.pregnancy_status === v ? " selected" : ""}>${v}</option>`).join("")}
+    </select></label>
+    <label class="fld"><span>Serum potassium (mEq/L)</span><input name="potassium_meq_l" type="number" step="0.1" value="${p.potassium_meq_l ?? ""}"></label>
+    <label class="fld"><span>Allergies \u2014 comma separated (e.g. sulfa, penicillin)</span><input name="allergies" value="${esc(p.allergies)}" placeholder="sulfa drugs, penicillin"></label>
+    <div style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn" value="cancel">Cancel</button>
+      <button class="btn btn-primary" value="ok">Save</button></div></form>`;
+  ROOT.appendChild(dlg);
+  dlg.showModal();
+  dlg.addEventListener("close", () => {
+    if (dlg.returnValue === "ok") {
+      const f = dlg.querySelector("form");
+      const num = (v) => (v === "" || v == null ? null : Number(v));
+      S.patient = {
+        name: f.name.value.trim(), age: num(f.age.value), sex: f.sex.value,
+        weight_kg: num(f.weight_kg.value), egfr: num(f.egfr.value),
+        hepatic_status: f.hepatic_status.value, pregnancy_status: f.pregnancy_status.value,
+        has_asthma_copd: p.has_asthma_copd, potassium_meq_l: num(f.potassium_meq_l.value),
+        allergies: f.allergies.value.trim(),
+      };
+      runAudit();
+    }
+    dlg.remove(); render();
+  });
+}
+
+/* ------------------------------------------------------------- render */
+function render() {
+  const app = document.getElementById("pad-app");
+  app.innerHTML = S.view === "detail" ? viewDetail() : S.view === "sign" ? viewSign() : viewPad();
+  if (S.view === "pad") {
+    if (S.mode === "pen") initCanvas();
+    else {
+      const tb = document.getElementById("pad-typebox");
+      if (tb) { tb.focus(); tb.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && tb.value.trim().length >= 2) { sendTyped(tb.value.trim()); tb.value = ""; }
+      }); }
+    }
+    requestAnimationFrame(drawConnectors);
+  }
+}
+
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const a = b.dataset.act;
+  if (a === "mode")      { S.mode = b.dataset.m; S.cands = null; render(); }
+  else if (a === "undo") { strokes.pop(); redraw(); }
+  else if (a === "read") {
+    if (!strokes.length) return toast("Write a medicine first.");
+    sendStrokes(cv.toDataURL("image/png"));
+  }
+  else if (a === "confirm") confirmCandidate(+b.dataset.i);
+  else if (a === "dismiss") { S.cands = null; clearCanvas(); render(); }
+  else if (a === "remove") removeMed(+b.dataset.i);
+  else if (a === "tab") { S.tab = b.dataset.t; render(); }
+  else if (a === "detail") { S.detailKey = b.dataset.k; S.view = "detail"; render(); }
+  else if (a === "open-first") {
+    const first = alertsFor(S.meds[+b.dataset.i].label)[0];
+    if (first) { S.detailKey = alertKey(first); S.view = "detail"; render(); }
+  }
+  else if (a === "ack") { S.decisions[b.dataset.k] = { action: "Acknowledged, prescribing unchanged" }; render(); }
+  else if (a === "decide") { S.decisions[b.dataset.k] = { action: b.dataset.d }; S.view = "pad"; render(); }
+  else if (a === "back") { S.view = "pad"; render(); }
+  else if (a === "sign") { S.view = "sign"; render(); }
+  else if (a === "patient") patientDialog();
+  else if (a === "print") window.print();
+  else if (a === "signnow") toast("Signing and pharmacy sending are not built yet — this is the prototype.");
+});
+
+render();
+
+  window.ARPA_SCREENS = window.ARPA_SCREENS || {};
+  window.ARPA_SCREENS["rxpad"] = { show: render };
+  })();
   </script>
 </body>
 </html>
