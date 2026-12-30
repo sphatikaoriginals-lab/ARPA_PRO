@@ -27,6 +27,18 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
   when exact, else Apollo (basis column says which). A brand with any salt not in ARPA is NOT loaded
   (skip list: data_sources/apollo/apollo_import_skipped.csv). Re-runnable; take a pg_dump first.
   Loaded 172,671 brands on 2026-12-17 (backup: backups/arpa_pro-before-apollo-20261217-113330.dump).
+- `.venv/bin/python importers/import_label_ddis.py`: DDI rules from FDA drug labels (15 rows, reviewed_by NULL,
+  awaiting clinician review). Re-runnable.
+- `.venv/bin/python migrate.py` then `importers/seed_allergy_classes.py`: allergy tables (done 2026-12-30).
+- `.venv/bin/python scripts/apollo_missing_ingredients.py`: review worklist for Apollo products with no
+  ingredients; loads nothing.
+- `.venv/bin/python importers/import_duet_reference_data.py [--dry-run]`: load the three reference
+  workbooks in `data_sources/reference/` (FDA CYP + transporter lists, NTI drugs, prodrugs, fe/fm/Fg,
+  inhibition strength, observed AUC ratios, 8,604 measured ChEMBL constants, 1,219 ChEMBL target actions).
+  Needs migrations 0005 and 0006. Loaded 2026-12-30 (backup: backups/arpa_pro-before-duet-20261230.dump).
+  Names it could not resolve to ONE ARPA ingredient: data_sources/duet_import_skipped.csv.
+- `.venv/bin/python scripts/test_risk_score.py`: run after changing risk_score.py.
+- `.venv/bin/python scripts/test_reference_data.py`: 27 checks on the reference tables above.
 - `.venv/bin/python scripts/test_apollo_atc.py`: 59 checks for the Apollo -> ATC mapper. Run after changing apollo_atc.py.
 - `.venv/bin/python scripts/test_clinical_rules.py`: 46 clinical regression checks. Run after ANY change to
   app.py, salt_forms.py or the registries.
@@ -55,6 +67,18 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
   If the database cannot be read, `fallback_error` says so in every result; no code is invented.
 - `database/*.sql`: schema. `create_database.py` applies all six files in order.
 - `importers/`: data loaders (NRCeS CDCI, WHO ATC/DDD, ChEMBL, Scheife DDI, ICH M12, NICE NG5, Phase 6 registries).
+
+- Quantitative PK reference tables (migrations 0005/0006, all `reviewed_by` NULL — NOT clinician reviewed):
+  `ingredient_nti_status` (regulators' NTI lists; the audit now reads NTI from here as well as from
+  ingredient_pk_mechanisms, so lithium, levothyroxine, digitoxin and vancomycin are flagged even with no
+  CYP row), `ingredient_prodrug_activation`, `ingredient_excretion_fraction` (fe),
+  `ingredient_metabolic_fraction` (fm; EVERY published estimate is kept, keyed by source — midazolam
+  CYP3A4 IV has five, 0.536 to 0.802), `ingredient_gut_availability` (Fg), `perpetrator_effect_strength`
+  (IR/IC), `ddi_observed_aucr` (observed clinical AUC ratios), `ingredient_target_constants` (IC50/Ki/%
+  inhibition, 251 rows flagged needs_human_check). Nothing in these tables fires an alert on its own yet.
+
+- `risk_score.py`: dashboard category scores (`risk_scores` in the audit). Label = worst finding's severity and
+  the % stays inside that label's band; ungraded records get no %. Weights are NOT clinically reviewed.
 
 ## Safety rules for any change
 - Every medicine must be confirmed by the doctor before analysis. `confirmed_items` in the audit
@@ -92,7 +116,7 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
    ingredient. Not fixable by rule; needs a data correction or an NRCeS report.
 10. OPEN, clinical data: many well-known interactions have no rule (e.g. allopurinol+azathioprine,
    verapamil+metoprolol, simvastatin+gemfibrozil, valproate+meropenem). On 2026-12-14, 33 of 55 textbook
-   pairs had no DDI rule. They are now shown as NO_RULE_MATCHED, not LOW, but the rules still need adding
+   pairs had no DDI rule. 2026-12-30: golden set 17/20 after label rules; the rest of the 55 still unchecked. They are now shown as NO_RULE_MATCHED, not LOW, but the rules still need adding
    from a cited source and a clinician's review.
 
 ## UI

@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {"name": "arpa", "runtimeExecutable": ".venv/bin/uvicorn", "runtimeArgs": ["app:app", "--host", "127.0.0.1", "--port", "8001"], "port": 8001}
+  ]
+}

@@ -172,6 +172,8 @@
       padding: 9px 11px;
       border-radius: 11px;
       background: var(--bg-elevated);
+      color: var(--text-main); /* a <button> does not inherit it: names were black on dark */
+      font-family: inherit;
       border: 1px solid var(--border);
       cursor: pointer;
       text-align: left;
@@ -854,37 +856,37 @@
                   <div class="s1-category-row active-cat" data-category="ddi">
                     <div><div class="s1-row-title">DDI Report</div><div class="s1-row-sub">Drug–drug interactions</div></div>
                     <div class="s1-row-scale-track"><div id="scale-bar-ddi" class="s1-row-scale-fill"></div></div>
-                    <div id="scale-val-ddi" class="s1-row-score-label mono">0%</div>
+                    <div id="scale-val-ddi" class="s1-row-score-label mono">—</div>
                   </div>
 
                   <div class="s1-category-row" data-category="adr">
                     <div><div class="s1-row-title">ADR</div><div class="s1-row-sub">Adverse drug reactions</div></div>
                     <div class="s1-row-scale-track"><div id="scale-bar-adr" class="s1-row-scale-fill"></div></div>
-                    <div id="scale-val-adr" class="s1-row-score-label mono">0%</div>
+                    <div id="scale-val-adr" class="s1-row-score-label mono">—</div>
                   </div>
 
                   <div class="s1-category-row" data-category="organ">
                     <div><div class="s1-row-title">Potential organ toxicity</div><div class="s1-row-sub">Hepatic, renal, cardiac</div></div>
                     <div class="s1-row-scale-track"><div id="scale-bar-organ" class="s1-row-scale-fill"></div></div>
-                    <div id="scale-val-organ" class="s1-row-score-label mono">0%</div>
+                    <div id="scale-val-organ" class="s1-row-score-label mono">—</div>
                   </div>
 
                   <div class="s1-category-row" data-category="enzyme">
                     <div><div class="s1-row-title">Effects on enzyme &amp; proteins</div><div class="s1-row-sub">CYP450 &amp; ChEMBL targets</div></div>
                     <div class="s1-row-scale-track"><div id="scale-bar-enzyme" class="s1-row-scale-fill"></div></div>
-                    <div id="scale-val-enzyme" class="s1-row-score-label mono">0%</div>
+                    <div id="scale-val-enzyme" class="s1-row-score-label mono">—</div>
                   </div>
 
                   <div class="s1-category-row" data-category="pk">
                     <div><div class="s1-row-title">Pharmacokinetics</div><div class="s1-row-sub">ADME &amp; exposure shifts</div></div>
                     <div class="s1-row-scale-track"><div id="scale-bar-pk" class="s1-row-scale-fill"></div></div>
-                    <div id="scale-val-pk" class="s1-row-score-label mono">0%</div>
+                    <div id="scale-val-pk" class="s1-row-score-label mono">—</div>
                   </div>
 
                   <div class="s1-category-row" data-category="param">
                     <div><div class="s1-row-title">Parameters &amp; Polypharmacy</div><div class="s1-row-sub">QT, serotonin &amp; NICE NG5</div></div>
                     <div class="s1-row-scale-track"><div id="scale-bar-param" class="s1-row-scale-fill"></div></div>
-                    <div id="scale-val-param" class="s1-row-score-label mono">0%</div>
+                    <div id="scale-val-param" class="s1-row-score-label mono">—</div>
                   </div>
                 </div>
 
@@ -1956,6 +1958,7 @@
     }
 
     function clearQuickWriter() {
+      PICKED_MEDICINES = [];
       document.getElementById("quickDrugWriter").value = "";
       document.getElementById("qwStatusText").textContent = "";
       const box = document.getElementById("quickArchResults");
@@ -1963,7 +1966,9 @@
     }
 
     async function runQuickWriterAudit() {
-      const meds = document.getElementById("quickDrugWriter").value.split(/[\n,;+]+/).map((s) => s.trim()).filter((s) => s.length >= 2);
+      const entries = parseWriterMedicines(document.getElementById("quickDrugWriter").value);
+      const meds = entries.map((e) => e.name);
+      const confirmed = entries.filter((e) => e.product_id).map((e) => ({ name: e.name, kind: "brand", product_id: e.product_id }));
       const statusEl = document.getElementById("qwStatusText"), btn = document.getElementById("qwAnalyzeBtn");
       if (!meds.length) { statusEl.textContent = "Please enter at least one medicine name (2+ characters)."; return; }
 
@@ -1978,7 +1983,7 @@
         const res = await fetch("/api/audit-prescription", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            medicines: meds, live_sync: true, include_theoretical: includeTheo,
+            medicines: meds, confirmed_items: confirmed, live_sync: true, include_theoretical: includeTheo,
             patient_context: buildPatientContextPayload(pat),
           }),
         });
@@ -2966,9 +2971,38 @@
       return score;
     }
 
-    function insertSuggestedMedicine(brandName) {
+    // Exact products the doctor picked from the predictor. Brand names can hold "+" or ","
+    // ("Domperidone+Pantoprazole 30mg/40mg"), so a picked name is matched whole, never split,
+    // and its product_id goes to the audit as a confirmed item.
+    let PICKED_MEDICINES = [];
+
+    function parseWriterMedicines(text) {
+      const left = [...PICKED_MEDICINES].sort((a, b) => b.brand_name.length - a.brand_name.length);
+      const out = [];
+      let pos = 0;
+      while (pos < text.length) {
+        const skip = text.slice(pos).match(/^[\s,;+]+/);
+        if (skip) { pos += skip[0].length; continue; }
+        const rest = text.slice(pos);
+        const i = left.findIndex((p) => rest.startsWith(p.brand_name) && /^\s*([,;+\n]|$)/.test(rest.slice(p.brand_name.length)));
+        if (i >= 0) {
+          const pick = left.splice(i, 1)[0];
+          out.push({ name: pick.brand_name, product_id: pick.product_id });
+          pos += pick.brand_name.length;
+          continue;
+        }
+        const chunk = rest.match(/^[^\n,;+]+/)[0];
+        if (chunk.trim().length >= 2) out.push({ name: chunk.trim(), product_id: null });
+        pos += chunk.length;
+      }
+      return out;
+    }
+
+    function insertSuggestedMedicine(item) {
       const ta = document.getElementById("quickDrugWriter");
-      if (!ta) return;
+      if (!ta || !item) return;
+      const brandName = String(item.brand_name).trim();
+      if (item.product_id) PICKED_MEDICINES.push({ brand_name: brandName, product_id: item.product_id });
       const { startIdx, endIdx } = getActiveMedicineToken(ta);
       const before = ta.value.slice(0, startIdx);
       const after = ta.value.slice(endIdx);
@@ -3007,10 +3041,9 @@
       }
 
       listEl.innerHTML = TYPEAHEAD_STATE.hits.map((it, idx) => {
-        const safeBrandJs = String(it.brand_name || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
         return `
           <button type="button" class="suggest-chip-row ${idx === 0 ? "active-hit" : ""}"
-                  onclick="insertSuggestedMedicine('${safeBrandJs}')">
+                  onclick="insertSuggestedMedicine(TYPEAHEAD_STATE.hits[${idx}])">
             <div style="min-width:0;">
               <div style="font-size:0.86rem;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
                 ${highlightPrefix(it.brand_name || "", token)}
@@ -3033,41 +3066,29 @@
         return [];
       }
 
-      if (cleanToken.length === 1) {
-        const low1 = cleanToken.toLowerCase();
-        const combined1 = [];
-        const seen1 = new Set();
-
-        const addCand1 = (name, comp = "", form = "", mfg = "") => {
-          if (!name) return;
-          const k = name.toLowerCase();
-          if (seen1.has(k) || !k.startsWith(low1)) return;
-          seen1.add(k);
-          combined1.push({ brand_name: name, full_composition: comp, dosage_form: form, manufacturer: mfg });
-        };
-
-        (APP.lastAnalysis?.regimenSnapshot || []).forEach((m) =>
-          addCand1(m.brand_name, (m.composition || []).map((c) => c.generic_name).join(" + "), m.dosage_form, m.manufacturer)
-        );
-        ["Clarithromycin", "Clopitab-A 75/75", "Clopivas 75", "Sertraline", "Escitalopram", "Atorva 20", "Amiodarone", "Diclofenac", "Digoxin", "Omeprazole", "Tramadol", "Warfarin", "Metoprolol", "Fluoxetine"].forEach((n) => addCand1(n));
-
-        combined1.sort((a, b) => scoreMedicinePrecision(b, cleanToken) - scoreMedicinePrecision(a, cleanToken));
-        renderLiveSuggestions(cleanToken, combined1.slice(0, 12));
-        return combined1.slice(0, 12);
-      }
-
       const ctrl = new AbortController();
       TYPEAHEAD_STATE.abortCtrl = ctrl;
       const badgeEl = document.getElementById("liveTokenBadge");
       if (badgeEl) badgeEl.textContent = `Predicting "${cleanToken}"...`;
 
+      const readJson = async (res) => {
+        if (!res.ok) throw new Error(`server answered ${res.status}`);
+        return res.json();
+      };
+
       try {
+        if (cleanToken.length === 1) {
+          // /api/search needs 2+ letters; one letter is a plain "starts with" lookup.
+          const one = await readJson(await fetch(`/api/predict-medicine?${new URLSearchParams({ q: cleanToken, limit: "18" })}`, { signal: ctrl.signal }));
+          renderLiveSuggestions(cleanToken, one.predictions || []);
+          return one.predictions || [];
+        }
         const [brandRes, compRes] = await Promise.all([
           fetch(`/api/search?${new URLSearchParams({ q: cleanToken, mode: "brand", live_sync: "false", limit: "25" })}`, { signal: ctrl.signal }),
           fetch(`/api/search?${new URLSearchParams({ q: cleanToken, mode: "composition", live_sync: "false", limit: "20" })}`, { signal: ctrl.signal }),
         ]);
-        const brandData = brandRes.ok ? await brandRes.json() : {};
-        const compData = compRes.ok ? await compRes.json() : {};
+        const brandData = await readJson(brandRes);
+        const compData = await readJson(compRes);
 
         const seen = new Set();
         const combined = [];
@@ -3097,8 +3118,14 @@
         renderLiveSuggestions(cleanToken, combined.slice(0, 18));
         return combined.slice(0, 18);
       } catch (err) {
-        if (err.name !== "AbortError" && badgeEl) {
-          badgeEl.textContent = "Search offline";
+        // A failed lookup must never look like "no such medicine", nor leave old matches up.
+        if (err.name !== "AbortError") {
+          renderLiveSuggestions(cleanToken, []);
+          if (badgeEl) badgeEl.textContent = "Search offline";
+          const listEl = document.getElementById("liveSuggestList");
+          if (listEl) {
+            listEl.innerHTML = `<div style="padding:14px 8px;text-align:center;color:var(--crit);font-size:0.82rem;">Medicine search is not working (${esc(err.message)}). Check that the ARPA server is running, then type again.</div>`;
+          }
         }
         return [];
       }
@@ -3137,7 +3164,7 @@
           if (e.key === "Enter" || (e.key === "Tab" && TYPEAHEAD_STATE.currentToken.length >= 2)) {
             e.preventDefault();
             const chosen = TYPEAHEAD_STATE.hits[TYPEAHEAD_STATE.activeIndex];
-            if (chosen) insertSuggestedMedicine(chosen.brand_name);
+            if (chosen) insertSuggestedMedicine(chosen);
             return;
           }
         }
@@ -3346,10 +3373,10 @@
         if (metaEl) metaEl.textContent = `Read as "${recognized}"`;
         const hits = await fetchLetterSuggestions(recognized);
         if (chipsEl) {
-          chipsEl.innerHTML = (hits.length ? hits.slice(0, 5) : [{ brand_name: recognized }])
-            .map((m) => {
-              const safe = String(m.brand_name).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-              return `<button type="button" class="btn btn-secondary btn-sm" style="min-height:28px;padding:3px 9px;font-size:0.74rem;border-color:var(--accent);" onclick="insertSuggestedMedicine('${safe}'); clearStylusPad();">+ ${esc(m.brand_name)}</button>`;
+          STYLUS_STATE.chips = hits.length ? hits.slice(0, 5) : [{ brand_name: recognized }];
+          chipsEl.innerHTML = STYLUS_STATE.chips
+            .map((m, i) => {
+              return `<button type="button" class="btn btn-secondary btn-sm" style="min-height:28px;padding:3px 9px;font-size:0.74rem;border-color:var(--accent);" onclick="insertSuggestedMedicine(STYLUS_STATE.chips[${i}]); clearStylusPad();">+ ${esc(m.brand_name)}</button>`;
             })
             .join("");
         }
@@ -3451,7 +3478,7 @@
     }) {
       const sevLower = String(severity).toLowerCase();
       const badgeCls =
-        sevLower.includes("high") || sevLower.includes("critical") || sevLower.includes("severe") || sevLower.includes("contraind")
+        sevLower.includes("major") || sevLower.includes("high") || sevLower.includes("critical") || sevLower.includes("severe") || sevLower.includes("contraind")
           ? "b-crit"
           : sevLower.includes("mod")
             ? "b-warn"
@@ -3555,7 +3582,7 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
 
      container.innerHTML = renderStructuredCategoryCard({
        categoryLabel: tpl.categoryLabel,
-       severity: brief.severity || tpl.defaultSeverity,
+       severity: categoryScore(a, categoryKey).label,
        why: cleanClinicalOneLiner(brief.why || tpl.why, 135),
        suggestedStep: cleanClinicalOneLiner(brief.suggested_step || tpl.suggestedStep, 135),
        monitoringPlan: cleanClinicalOneLiner(brief.monitoring_plan || tpl.monitoringPlan, 135),
@@ -3651,6 +3678,8 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
         }
       }
 
+      if (a) severity = categoryScore(a, categoryKey).label;
+
       const container = document.getElementById("s1CategoryDetailCard");
       if (container) {
         container.innerHTML = renderStructuredCategoryCard({
@@ -3667,33 +3696,29 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
       }
     }
 
+    // Scores come from the server (risk_score.py) so the % and the label cannot disagree.
+    function categoryScore(a, key) {
+      return a?.rawAudit?.risk_scores?.categories?.[key]
+        || { status: "not_assessed", score: null, label: "Not assessed", reasons: [] };
+    }
+
     function updateScreen1CategoryScales(liveState) {
       const a = liveState || APP.lastAnalysis;
       if (!a) return;
-      const p6 = a.phase6 || {};
-      const flaggedOrgans = (a.organCards || []).filter((c) => c.badgeCls !== "b-muted");
-      const pkDdis = (a.ddis || []).filter((d) => d.category.includes("(PK"));
-      const qtTier = String(p6.qt_assessment?.risk_tier || "NONE").toUpperCase();
-      const seroTier = String(p6.serotonin_assessment?.risk_tier || "NONE").toUpperCase();
-
-      const scores = {
-        ddi: Math.min(100, (a.ddis?.length || 0) * 28),
-        adr: Math.min(100, ((a.adverseEffects?.length || 0) + (a.nrcesMentions?.length || 0)) * 22),
-        organ: Math.min(100, flaggedOrgans.length * 25),
-        enzyme: Math.min(100, ((a.sharedTargets?.length || 0) * 30) + Math.min(40, (a.pkRecords?.length || 0) * 10)),
-        pk: Math.min(100, (pkDdis.length * 35) + Math.min(30, (a.pkRecords?.length || 0) * 8)),
-        param: Math.min(100, ((a.niceAlerts?.length || 0) * 25) + (qtTier !== "NONE" ? 30 : 0) + (seroTier !== "NONE" ? 30 : 0)),
-      };
-
-      Object.entries(scores).forEach(([key, pct]) => {
+      ["ddi", "adr", "organ", "enzyme", "pk", "param"].forEach((key) => {
+        const s = categoryScore(a, key);
         const bar = document.getElementById(`scale-bar-${key}`);
         const val = document.getElementById(`scale-val-${key}`);
-        if (bar) bar.style.width = `${pct}%`;
-        if (val) val.textContent = `${pct}%`;
+        if (bar) bar.style.width = `${s.score ?? 0}%`;
+        if (val) {
+          const pct = s.score === null ? "—" : `${s.score}%`;
+          val.innerHTML = `${esc(pct)}<div class="card-muted" style="font-size:0.68rem;font-weight:600;">${esc(s.label)}${s.partial ? " · partial" : ""}</div>`;
+          val.title = (s.reasons || []).join("; ");
+        }
       });
 
       const meta = document.getElementById("s1ScaleMeta");
-      if (meta) meta.textContent = `Updated for ${a.medCount} medicine(s) (${a.uniqueApiCount} unique APIs) — click any row below.`;
+      if (meta) meta.textContent = `Updated for ${a.medCount} medicine(s) (${a.uniqueApiCount} unique APIs). % is a severity index, not a probability.`;
     }
 
     function bindScreen1CategoryRows() {

@@ -111,6 +111,14 @@ _DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data_sourc
 APOLLO_CSV = os.getenv("ARPA_APOLLO_CSV", os.path.join(_DATA_DIR, "apollo_medicines.csv"))
 ATC_XLSX = os.getenv("ARPA_ATC_XLSX", os.path.join(_DATA_DIR, "Final_arpa_database.xlsx"))
 
+# The three reference workbooks (FDA CYP/transporter lists and quantitative PK,
+# measured ChEMBL constants, ChEMBL pharmacodynamics). Loaded once by
+# importers/import_duet_reference_data.py. Not in git (data_sources/).
+DUET_REFERENCE_DIR = os.getenv(
+    "ARPA_REFERENCE_DIR",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "data_sources", "reference"),
+)
+
 
 def check() -> list[str]:
     """Settings that are wrong rather than merely missing. Fatal in production."""

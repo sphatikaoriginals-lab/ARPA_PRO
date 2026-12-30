@@ -21,6 +21,7 @@ from google import genai
 from google.genai import types
 
 from importers.eka_client import sync_eka_search_to_db
+from risk_score import score_audit
 from salt_forms import merge_salt_duplicates, moiety_key
 
 import config
@@ -170,6 +171,15 @@ _KNOWN_TABLES: frozenset[str] = frozenset({
     "brands",
     # India-specific, added by migration 0002
     "banned_fdc_combinations",
+    # Quantitative PK reference data (migrations 0005, 0006).
+    "ingredient_nti_status",
+    "ingredient_prodrug_activation",
+    "ingredient_excretion_fraction",
+    "ingredient_metabolic_fraction",
+    "ingredient_gut_availability",
+    "perpetrator_effect_strength",
+    "ddi_observed_aucr",
+    "ingredient_target_constants",
 })
 
 
@@ -200,6 +210,7 @@ CLINICAL_CHECK_TABLES: tuple[tuple[str, str], ...] = (
     ("ingredient_qt_serotonin_registry", "QT prolongation & serotonin burden"),
     ("ingredient_pregnancy_risks", "Pregnancy & lactation risks"),
     ("allergy_classes", "Drug allergy classes"),
+    ("ingredient_nti_status", "Narrow therapeutic index drugs"),
 )
 
 
@@ -300,6 +311,37 @@ def fetch_registry_rows(cur: psycopg.Cursor, sql: str, ingredient_ids: list[str]
         if source:
             targets.setdefault(source, []).append(iid)
     return [(iid, *r[1:]) for r in rows for iid in targets.get(r[0], [])]
+
+
+def get_nti_ingredients(cur: psycopg.Cursor, ingredient_ids: list[str]) -> dict[str, dict]:
+    """Narrow-therapeutic-index drugs, as medicines regulators list them.
+
+    An NTI drug read off ingredient_pk_mechanisms alone is missed whenever it has
+    no CYP or transporter row of its own: lithium, levothyroxine, digitoxin and
+    vancomycin have none, yet a small change in their level matters most. This
+    table is the regulators' own list, so it is read as well.
+    """
+    if not ingredient_ids or not table_exists(cur, "ingredient_nti_status"):
+        return {}
+    rows = fetch_registry_rows(
+        cur,
+        """
+        SELECT ingredient_id, therapeutic_class, agencies_listing, agency_detail, source
+        FROM ingredient_nti_status
+        WHERE ingredient_id = ANY(%s)
+        """,
+        ingredient_ids,
+    )
+    return {
+        r[0]: {
+            "therapeutic_class": r[1],
+            "agencies_listing": r[2],
+            "agency_detail": r[3],
+            "source": r[4],
+            "reviewed": False,
+        }
+        for r in rows
+    }
 
 
 def get_pk_mechanisms_map(cur: psycopg.Cursor, ingredient_ids: list[str]) -> dict[str, list[dict]]:
@@ -781,6 +823,7 @@ def get_product_composition(cur: psycopg.Cursor, product_id: str, dosage_form: s
     ing_ids = [r[0] for r in rows]
     clinical_map = get_ingredient_clinical_map(cur, ing_ids)
     pk_map = get_pk_mechanisms_map(cur, ing_ids)
+    nti_map = get_nti_ingredients(cur, ing_ids)
     targets_map = get_molecular_targets_map(cur, ing_ids)
 
     results = []
@@ -813,7 +856,8 @@ def get_product_composition(cur: psycopg.Cursor, product_id: str, dosage_form: s
                 "unii": ids.get("UNII", [None])[0],
                 "snomed_in": ids.get("SNOMED_IN", [None])[0],
                 "chembl_id": ids.get("CHEMBL_ID", [None])[0],
-                "is_nti": any(m["is_nti"] for m in pks),
+                "is_nti": any(m["is_nti"] for m in pks) or ing_id in nti_map,
+                "nti_status": nti_map.get(ing_id),
                 "pk_mechanisms": pks,
                 "molecular_targets": targets_map.get(ing_id, []),
                 "clinical": clinical_map.get(ing_id),
@@ -1001,6 +1045,7 @@ def resolve_direct_ingredient(
         atc_class = res[0] if res else None
 
     pk_map = get_pk_mechanisms_map(cur, [ing_id])
+    nti_map = get_nti_ingredients(cur, [ing_id])
     clin_map = get_ingredient_clinical_map(cur, [ing_id])
     targets_map = get_molecular_targets_map(cur, [ing_id])
     pks = pk_map.get(ing_id, [])
@@ -1017,7 +1062,8 @@ def resolve_direct_ingredient(
         "molecular_weight": fmt_num(mol_weight),
         "atc_code": atc_code,
         "atc_class": atc_class,
-        "is_nti": any(m["is_nti"] for m in pks),
+        "is_nti": any(m["is_nti"] for m in pks) or ing_id in nti_map,
+        "nti_status": nti_map.get(ing_id),
         "pk_mechanisms": pks,
         "molecular_targets": targets_map.get(ing_id, []),
         "clinical": clin_map.get(ing_id),
@@ -2070,7 +2116,8 @@ def predict_medicine_prefix(
         return {"query": q, "predictions": []}
 
     like_prefix = f"{prefix}%"
-    like_contains = f"%{prefix}%"
+    # One letter is inside almost every name, so there it means "starts with".
+    like_contains = like_prefix if len(prefix) == 1 else f"%{prefix}%"
 
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -2540,7 +2587,7 @@ def audit_prescription(body: PrescriptionAuditRequest):
         )
     ]
 
-    return {
+    result = {
         "overall_risk": overall_risk,
         "summary": {
             "submitted_count": len(cleaned_inputs),
@@ -2595,6 +2642,8 @@ def audit_prescription(body: PrescriptionAuditRequest):
         "nrces_safety_profiles": nrces_safety_profiles,
         "references_cited": references_cited,
     }
+    result["risk_scores"] = score_audit(result, body.patient_context)
+    return result
 
 
 @app.post("/api/audit-prescription")
