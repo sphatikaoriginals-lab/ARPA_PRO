@@ -486,6 +486,225 @@ def get_molecular_targets_map(cur: psycopg.Cursor, ingredient_ids: list[str]) ->
     return out
 
 
+# How hard a perpetrator pushes, and how exposed the victim is. Both come from
+# the FDA's own words, not from a judgement of ours.
+_PERPETRATOR_WEIGHT = {"strong": 3, "moderate": 2, "weak": 1, "clinical": 2}
+_VICTIM_WEIGHT = {"sensitive": 3, "moderate_sensitive": 2, "clinical": 2}
+# perpetrator weight + victim weight -> severity
+_CROSSING_SEVERITY = {6: "Major", 5: "Major", 4: "Moderate", 3: "Moderate", 2: "Minor"}
+_ESCALATE = {"Minor": "Moderate", "Moderate": "Major", "Major": "Major", "Contraindicated": "Contraindicated"}
+
+
+def _names_same_enzyme(pathway: str, enzyme_text: str) -> bool:
+    """Does this free-text enzyme list name the pathway? CYP3A also means CYP3A4.
+
+    Matched on whole names only: CYP2C19 must not be read as naming CYP2C1.
+    """
+    names = set(re.findall(r"CYP[0-9]+[A-Z]+[0-9]*|P-gp|UGT[0-9A-Z]*", (enzyme_text or "").upper()))
+    target = pathway.upper()
+    return any(n == target or n.startswith(target) or target.startswith(n) for n in names)
+
+
+def get_prodrug_map(cur: psycopg.Cursor, ingredient_ids: list[str]) -> dict[str, dict]:
+    """Prodrugs and the enzyme that switches them on."""
+    if not ingredient_ids or not table_exists(cur, "ingredient_prodrug_activation"):
+        return {}
+    rows = fetch_registry_rows(
+        cur,
+        """
+        SELECT ingredient_id, active_metabolite, activating_enzyme, source
+        FROM ingredient_prodrug_activation
+        WHERE ingredient_id = ANY(%s)
+        """,
+        ingredient_ids,
+    )
+    return {r[0]: {"active_metabolite": r[1], "activating_enzyme": r[2], "source": r[3]} for r in rows}
+
+
+def find_pathway_crossings(
+    unique_ingredients: dict, ddi_alerts: list[dict], prodrugs: dict[str, dict] | None = None
+) -> list[dict]:
+    """Cross the enzyme and transporter rows of the prescribed drugs.
+
+    ARPA held both halves of a textbook interaction without ever putting them
+    together: that clarithromycin is a strong CYP3A inhibitor, and that
+    simvastatin is a sensitive CYP3A substrate. A pairwise rule had to be
+    written by hand for each such pair, so any pair nobody had written up was
+    reported as "no rule matched".
+
+    This crosses them: for every pathway, each drug that blocks or induces it is
+    matched against each OTHER drug that pathway carries or clears. The result
+    is a mechanism, not a citation for that specific pair -- it is marked
+    `mechanistic` and says so, and where a written rule already covers the pair
+    it is marked `covered_by_rule` so it is not counted twice.
+    """
+    by_pathway: dict[str, dict[str, list]] = {}
+    for u in unique_ingredients.values():
+        for m in u.get("pk_mechanisms") or []:
+            bucket = by_pathway.setdefault(m["pathway_name"], {"perp": [], "victim": []})
+            side = "victim" if m["role"] == "substrate" else "perp"
+            bucket[side].append((u, m))
+
+    ruled_pairs = {
+        frozenset((d["drug_a"].lower(), d["drug_b"].lower())) for d in ddi_alerts
+    }
+
+    crossings: list[dict] = []
+    for pathway, sides in sorted(by_pathway.items()):
+        for perp_u, perp_m in sides["perp"]:
+            for victim_u, victim_m in sides["victim"]:
+                if perp_u["ingredient_id"] == victim_u["ingredient_id"]:
+                    continue
+                weight = (
+                    _PERPETRATOR_WEIGHT.get(perp_m["potency_or_class"], 1)
+                    + _VICTIM_WEIGHT.get(victim_m["potency_or_class"], 2)
+                )
+                severity = _CROSSING_SEVERITY.get(weight, "Minor")
+                if victim_u["is_nti"]:
+                    # A small exposure change matters most in a drug with a
+                    # narrow therapeutic index.
+                    severity = _ESCALATE[severity]
+                blocks = perp_m["role"] == "inhibitor"
+
+                # A prodrug runs the other way round. Clopidogrel needs CYP2C19 to
+                # become active, so blocking that enzyme gives LESS effect, not
+                # more -- reading it as "exposure rises" would be exactly wrong.
+                prodrug = (prodrugs or {}).get(victim_u["ingredient_id"])
+                activated_here = victim_m["potency_or_class"] == "prodrug" or bool(
+                    prodrug and _names_same_enzyme(pathway, prodrug["activating_enzyme"])
+                )
+                if activated_here:
+                    metabolite = (prodrug or {}).get("active_metabolite") or "its active form"
+                    effect = (
+                        f"{victim_u['generic_name']} is a prodrug that {pathway} switches on. "
+                        + (
+                            f"{perp_u['generic_name']} blocks {pathway}, so LESS {metabolite} is formed "
+                            f"and {victim_u['generic_name']} may not work."
+                            if blocks
+                            else f"{perp_u['generic_name']} induces {pathway}, so MORE {metabolite} is "
+                            f"formed, with a stronger effect than intended."
+                        )
+                    )
+                    direction = "effect_down" if blocks else "effect_up"
+                else:
+                    effect = (
+                        f"{victim_u['generic_name']} exposure is expected to RISE: "
+                        f"{perp_u['generic_name']} blocks {pathway}, which clears or carries it."
+                        if blocks
+                        else f"{victim_u['generic_name']} exposure is expected to FALL, with loss of effect: "
+                        f"{perp_u['generic_name']} induces {pathway}, which clears or carries it."
+                    )
+                    direction = "exposure_up" if blocks else "exposure_down"
+                crossings.append(
+                    {
+                        "pathway": pathway,
+                        "pathway_type": perp_m["pathway_type"],
+                        "perpetrator": perp_u["generic_name"],
+                        "perpetrator_id": perp_u["ingredient_id"],
+                        "perpetrator_role": perp_m["role"],
+                        "perpetrator_verb": "blocks" if blocks else "induces",
+                        "perpetrator_strength": perp_m["potency_or_class"],
+                        "victim": victim_u["generic_name"],
+                        "victim_id": victim_u["ingredient_id"],
+                        "victim_class": victim_m["potency_or_class"],
+                        "victim_is_nti": victim_u["is_nti"],
+                        "direction": direction,
+                        "victim_is_prodrug": activated_here,
+                        "severity": severity,
+                        "evidence_grade": "High",
+                        "evidence_basis": (
+                            "Mechanism, not a study of this pair: both sides are the FDA's own "
+                            "classification of each drug. "
+                            f"{perp_m.get('clinical_note') or ''} {victim_m.get('clinical_note') or ''}"
+                        ).strip(),
+                        "expected_effect": effect,
+                        "clinical_management": (
+                            "Check whether a written rule or the label covers this pair; consider a "
+                            + ("drug that does not need this enzyme to be activated, or check response."
+                               if activated_here else
+                               "drug that does not use this pathway, a dose change, or closer monitoring")
+                            + (" Drug levels matter here: this is a narrow therapeutic index drug."
+                               if victim_u["is_nti"] else "")
+                        ).strip(),
+                        "mechanistic": True,
+                        "covered_by_rule": frozenset(
+                            (perp_u["generic_name"].lower(), victim_u["generic_name"].lower())
+                        ) in ruled_pairs,
+                        "ref_code": perp_m.get("ref_code") or victim_m.get("ref_code"),
+                    }
+                )
+    order = {"Contraindicated": 0, "Major": 1, "Moderate": 2, "Minor": 3}
+    crossings.sort(key=lambda c: (order.get(c["severity"], 9), c["pathway"], c["victim"]))
+    return crossings
+
+
+def shared_pathway_load(unique_ingredients: dict) -> list[dict]:
+    """Enzymes and transporters that more than one of these drugs depends on.
+
+    This is the molecular picture rather than the exposure one: who else is
+    standing on the same pathway, whatever the direction.
+    """
+    buckets: dict[str, dict] = {}
+    for u in unique_ingredients.values():
+        for m in u.get("pk_mechanisms") or []:
+            b = buckets.setdefault(
+                m["pathway_name"], {"pathway": m["pathway_name"], "pathway_type": m["pathway_type"], "drugs": {}}
+            )
+            b["drugs"].setdefault(
+                u["generic_name"],
+                {"generic_name": u["generic_name"], "roles": [], "is_nti": u["is_nti"]},
+            )["roles"].append(f"{m['role']} ({m['potency_or_class']})")
+    out = []
+    for b in buckets.values():
+        if len(b["drugs"]) < 2:
+            continue
+        drugs = sorted(b["drugs"].values(), key=lambda d: d["generic_name"])
+        roles = {r.split(" ")[0] for d in drugs for r in d["roles"]}
+        out.append(
+            {
+                "pathway": b["pathway"],
+                "pathway_type": b["pathway_type"],
+                "drug_count": len(drugs),
+                "drugs": drugs,
+                "has_opposing_roles": len(roles & {"inhibitor", "inducer"}) > 0 and "substrate" in roles,
+                "roles": sorted(roles),
+            }
+        )
+    out.sort(key=lambda x: (-x["drug_count"], x["pathway"]))
+    return out
+
+
+def get_pk_profiles(cur: psycopg.Cursor, ingredient_ids: list[str]) -> dict[str, dict]:
+    """What each drug's label says about how the body handles it."""
+    if not ingredient_ids or not table_exists(cur, "ingredient_pk_profile"):
+        return {}
+    rows = fetch_registry_rows(
+        cur,
+        """
+        SELECT ingredient_id, oral_bioavailability, tmax, food_effect, protein_binding,
+               metabolising_enzymes, enzyme_inhibition, enzyme_induction, transporter_substrate,
+               transporter_inhibitor, fe_unchanged, elimination_route, half_life, clearance,
+               active_metabolites, prodrug_activation, is_biologic
+        FROM ingredient_pk_profile
+        WHERE ingredient_id = ANY(%s)
+        """,
+        ingredient_ids,
+    )
+    keys = [
+        "oral_bioavailability", "tmax", "food_effect", "protein_binding", "metabolising_enzymes",
+        "enzyme_inhibition", "enzyme_induction", "transporter_substrate", "transporter_inhibitor",
+        "fe_unchanged", "elimination_route", "half_life", "clearance", "active_metabolites",
+        "prodrug_activation",
+    ]
+    out = {}
+    for r in rows:
+        profile = {k: r[i + 1] for i, k in enumerate(keys)}
+        profile["is_biologic"] = bool(r[16])
+        profile["reviewed"] = False
+        out[r[0]] = profile
+    return out
+
+
 def compute_shared_targets_and_pathways(
     unique_ingredients: dict[str, dict],
 ) -> tuple[list[dict], list[dict]]:
@@ -2458,6 +2677,10 @@ def audit_prescription(body: PrescriptionAuditRequest):
             # 3. Evaluate NICE NG5, ChEMBL 37 Targets & Phase 6 Registries
             nice_alerts = evaluate_nice_rules(cur, unique_ingredients)
             shared_targets, shared_pathways = compute_shared_targets_and_pathways(unique_ingredients)
+            prodrug_map = get_prodrug_map(cur, list(unique_ingredients.keys()))
+            pathway_crossings = find_pathway_crossings(unique_ingredients, ddi_alerts, prodrug_map)
+            pathway_load = shared_pathway_load(unique_ingredients)
+            pk_profiles = get_pk_profiles(cur, list(unique_ingredients.keys()))
             molecular_targets_by_ingredient = [
                 {
                     "ingredient_id": u["ingredient_id"],
@@ -2637,6 +2860,12 @@ def audit_prescription(body: PrescriptionAuditRequest):
         "molecular_targets_by_ingredient": molecular_targets_by_ingredient,
         "shared_targets": shared_targets,
         "shared_pathways": shared_pathways,
+        # Mechanism-level findings: one drug blocks or induces a pathway another
+        # one depends on. Marked mechanistic, and flagged where a written rule
+        # already covers the pair.
+        "pathway_crossings": pathway_crossings,
+        "shared_pathway_load": pathway_load,
+        "pk_profiles": pk_profiles,
         "phase6_registries": phase6_registries,
         "nrces_interaction_mentions": nrces_interaction_mentions,
         "nrces_safety_profiles": nrces_safety_profiles,

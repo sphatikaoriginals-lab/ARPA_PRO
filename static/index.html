@@ -1913,6 +1913,8 @@
         missingInfo: phys.missing, ddis, niceAlerts: audit.nice_alerts || [], pkRecords,
         molecularTargetsByIngredient: audit.molecular_targets_by_ingredient || [],
         sharedTargets: audit.shared_targets || [], sharedPathways: audit.shared_pathways || [],
+        pathwayCrossings: audit.pathway_crossings || [], pathwayLoad: audit.shared_pathway_load || [],
+        pkProfiles: audit.pk_profiles || {},
         phase6: p6, organCards: buildOrganToxicityCards(list, audit, pat),
         adverseEffects: audit.nrces_safety_profiles || [], nrcesMentions: audit.nrces_interaction_mentions || [],
         physRisks: phys.risks, references: audit.references_cited || [], rawAudit: audit,
@@ -3468,6 +3470,70 @@
       },
     };
 
+    // The findings themselves, straight from the audit. The AI paragraph below
+    // them is a summary; this is the evidence, and it is never left out.
+    function categoryFindingsHtml(a, key) {
+      if (!a) return "";
+      const rows = [];
+      const line = (title, body, tag = "") =>
+        `<div style="padding:7px 0;border-top:1px solid var(--border);">
+           <div style="font-size:0.8rem;font-weight:700;">${esc(title)}${tag ? ` <span class="badge b-info" style="font-size:0.62rem;">${esc(tag)}</span>` : ""}</div>
+           ${body ? `<div class="card-muted" style="font-size:0.76rem;margin-top:2px;">${esc(body)}</div>` : ""}
+         </div>`;
+
+      if (key === "pk") {
+        (a.ddis || []).filter((d) => d.category.includes("(PK")).slice(0, 4).forEach((d) =>
+          rows.push(line(`${d.drug_a} + ${d.drug_b} — ${d.severity}`, d.expected_effect, "written rule"))
+        );
+        (a.pathwayCrossings || []).slice(0, 6).forEach((c) =>
+          rows.push(line(
+            `${c.perpetrator} ${c.perpetrator_verb || "affects"} ${c.pathway} → ${c.victim} — ${c.severity}`,
+            c.expected_effect,
+            c.covered_by_rule ? "also a written rule" : "mechanism only"
+          ))
+        );
+        Object.values(a.pkProfiles || {}).slice(0, 4).forEach((p, i) => {
+          const who = Object.keys(a.pkProfiles)[i];
+          const bits = [
+            p.half_life ? `half-life ${p.half_life}` : "",
+            p.elimination_route ? `cleared by ${p.elimination_route}` : "",
+            p.food_effect ? `food: ${p.food_effect}` : "",
+          ].filter(Boolean).join(" · ");
+          const name = (a.rawAudit?.active_ingredient_inventory || []).find((u) => u.ingredient_id === who)?.generic_name || "";
+          if (bits && name) rows.push(line(`${name} — how the body handles it`, bits.slice(0, 260)));
+        });
+      } else if (key === "enzyme") {
+        (a.sharedTargets || []).slice(0, 4).forEach((t) =>
+          rows.push(line(
+            `${t.target_name} — ${t.interaction_pattern}`,
+            t.drugs.map((d) => `${d.generic_name} (${d.action_type})`).join(", ")
+          ))
+        );
+        (a.pathwayLoad || []).slice(0, 6).forEach((l) =>
+          rows.push(line(
+            `${l.pathway} — used by ${l.drug_count} of these drugs`,
+            l.drugs.map((d) => `${d.generic_name}: ${d.roles.join(", ")}`).join(" · ")
+          ))
+        );
+      } else if (key === "adr") {
+        (a.rawAudit?.allergy?.alerts || []).slice(0, 3).forEach((al) =>
+          rows.push(line(`Allergy: ${al.generic_name} — ${al.severity}`, al.reason || al.explanation || ""))
+        );
+        (a.adverseEffects || []).slice(0, 5).forEach((p) =>
+          rows.push(line(
+            p.generic_name,
+            cleanClinicalOneLiner(p.contraindication || p.toxicity || "", 230),
+            p.contraindication ? "contraindication" : "toxicity"
+          ))
+        );
+      }
+      if (!rows.length) return "";
+      return `<div style="margin-top:10px;">
+                <div class="card-muted" style="font-size:0.74rem;font-weight:700;">What the database holds (${rows.length})</div>
+                <div style="max-height:260px;overflow:auto;">${rows.join("")}</div>
+              </div>`;
+    }
+
     function renderStructuredCategoryCard({
       categoryLabel,
       severity = "Moderate",
@@ -3475,6 +3541,7 @@
       suggestedStep,
       monitoringPlan,
       evidenceSource = "[guideline / database name, version, date]",
+      findingsHtml = "",
     }) {
       const sevLower = String(severity).toLowerCase();
       const badgeCls =
@@ -3502,6 +3569,7 @@
             <div class="card-muted" style="font-size:0.74rem;font-weight:700;">Monitoring plan</div>
             <div style="font-size:0.84rem;margin-top:2px;">${esc(monitoringPlan)}</div>
           </div>
+          ${findingsHtml}
           <div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);font-size:0.74rem;" class="card-muted">
             Evidence source: <span class="mono">${esc(evidenceSource)}</span>
           </div>
@@ -3541,12 +3609,14 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
    if (categoryKey === "enzyme") {
      return {
        shared_targets: (a.sharedTargets || []).slice(0, 5),
+       shared_pathway_load: (a.pathwayLoad || []).slice(0, 6),
        pk_records: (a.pkRecords || []).slice(0, 8),
      };
    }
    if (categoryKey === "pk") {
      return {
        pk_ddis: (a.ddis || []).filter((d) => d.category.includes("(PK")).slice(0, 5),
+       pathway_crossings: (a.pathwayCrossings || []).slice(0, 6),
        pk_records: (a.pkRecords || []).slice(0, 8),
      };
    }
@@ -3583,6 +3653,7 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
      container.innerHTML = renderStructuredCategoryCard({
        categoryLabel: tpl.categoryLabel,
        severity: categoryScore(a, categoryKey).label,
+       findingsHtml: categoryFindingsHtml(a, categoryKey),
        why: cleanClinicalOneLiner(brief.why || tpl.why, 135),
        suggestedStep: cleanClinicalOneLiner(brief.suggested_step || tpl.suggestedStep, 135),
        monitoringPlan: cleanClinicalOneLiner(brief.monitoring_plan || tpl.monitoringPlan, 135),
@@ -3633,6 +3704,12 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
               : "No DDI-specific regimen change required based on current interaction rules.";
             monitoringPlan = "Continue standard clinical and lab monitoring relevant to the patient's condition and active signals.";
           }
+        } else if (categoryKey === "adr" && (a.rawAudit?.allergy?.alerts || []).length) {
+          const al = a.rawAudit.allergy.alerts[0];
+          why = `Allergy: ${al.generic_name} — ${al.severity}. ${cleanClinicalOneLiner(al.reason || "", 110)}`;
+          suggestedStep = "Do not give this drug; choose one outside the class the patient reacted to.";
+          monitoringPlan = "Record the reaction in the patient's file.";
+          evidenceSource = "ARPA allergy classes";
         } else if (categoryKey === "adr" && a.adverseEffects?.length) {
           const topAdr = a.adverseEffects[0];
           const drugNames = a.adverseEffects.map((x) => x.generic_name).join(", ");
@@ -3650,7 +3727,13 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
             evidenceSource = flagged[0].evidence || evidenceSource;
           }
         } else if (categoryKey === "enzyme") {
-          if ((a.sharedTargets || []).length) {
+          if ((a.pathwayLoad || []).length) {
+            const l = a.pathwayLoad[0];
+            why = `${l.pathway} is used by ${l.drug_count} of these drugs: ${l.drugs.map((d) => `${d.generic_name} (${d.roles.join(", ")})`).join("; ")}.`;
+            suggestedStep = "Check whether one of them can be replaced by a drug that does not use this pathway.";
+            monitoringPlan = "Watch for a stronger or weaker effect than expected after starting or stopping any of them.";
+            evidenceSource = "FDA CYP & transporter table + ChEMBL v34";
+          } else if ((a.sharedTargets || []).length) {
             const st = a.sharedTargets[0];
             severity = st.interaction_pattern.includes("Opposing") ? "High" : "Moderate";
             why = `Shared target ${st.target_name} (${st.interaction_pattern}): ${st.drugs.map((d) => d.generic_name).join(" + ")}.`;
@@ -3659,13 +3742,22 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
           }
         } else if (categoryKey === "pk") {
           const pkDdis = (a.ddis || []).filter((d) => d.category.includes("(PK"));
-          if (pkDdis.length) {
+          const crossings = a.pathwayCrossings || [];
+          if (crossings.length && !pkDdis.length) {
+            const c = crossings[0];
+            why = c.expected_effect;
+            suggestedStep = c.clinical_management;
+            monitoringPlan = c.victim_is_nti
+              ? `Check ${c.victim} levels; a small change matters in a narrow therapeutic index drug.`
+              : `Watch ${c.victim} for a stronger or weaker effect than expected.`;
+            evidenceSource = "Mechanism from the FDA CYP & transporter table — not a study of this pair";
+          } else if (pkDdis.length) {
             severity = pkDdis[0].severity || "High";
             why = `${pkDdis[0].drug_a} + ${pkDdis[0].drug_b} via ${pkDdis[0].pathway_or_class}: ${cleanClinicalOneLiner(pkDdis[0].expected_effect, 120)}`;
             suggestedStep = cleanClinicalOneLiner(pkDdis[0].clinical_management || suggestedStep, 120);
           } else {
-            severity = "Clear (0 PK DDI)";
-            why = `No direct PK interaction conflict triggered; ${a.pkRecords?.length || 0} enzyme/transporter pathway(s) recorded.`;
+            why = `No pathway of one of these drugs is blocked or induced by another; ${a.pkRecords?.length || 0} enzyme/transporter pathway(s) on file for them.`;
+            suggestedStep = "No pharmacokinetic change expected between these drugs on what ARPA holds.";
           }
         } else if (categoryKey === "param") {
           const qtTier = p6.qt_assessment?.risk_tier || "NONE";
@@ -3685,6 +3777,7 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
         container.innerHTML = renderStructuredCategoryCard({
           categoryLabel: tpl.categoryLabel,
           severity,
+          findingsHtml: categoryFindingsHtml(a, categoryKey),
           why,
           suggestedStep,
           monitoringPlan,

@@ -120,11 +120,61 @@ def score_audit(audit: dict, patient_context) -> dict:
             if sev in BANDS:
                 organ.append(item(sev, f"{r['generic_name']} {key.split('_')[0]}", names=(r["generic_name"],)))
 
+    # Pharmacokinetics: a written rule for the pair, plus the mechanism crossings
+    # (one drug blocks or induces a pathway another depends on). A crossing a
+    # written rule already covers is left out so the same event is not counted twice.
+    for c in audit.get("pathway_crossings") or []:
+        if c.get("covered_by_rule") or c.get("severity") not in BANDS:
+            continue
+        pk.append(item(
+            c["severity"],
+            f"{c['perpetrator']} {c.get('perpetrator_verb', 'affects')} {c['pathway']}, "
+            f"which {c['victim']} depends on",
+            c.get("evidence_grade"), (c["perpetrator"], c["victim"]),
+        ))
+
+    # Enzymes and proteins: the molecular picture. Two drugs acting on one target,
+    # and enzymes or transporters that more than one of these drugs stands on.
+    enzyme = []
+    for t in audit.get("shared_targets") or []:
+        opposing = "Opposing" in (t.get("interaction_pattern") or "")
+        names = tuple(d.get("generic_name") for d in t.get("drugs") or [])
+        enzyme.append(item(
+            "Major" if opposing else "Moderate",
+            f"{t['target_name']}: {'opposing actions' if opposing else 'additive action'} by "
+            f"{t.get('drug_count', 0)} drugs",
+            names=names,
+        ))
+    for load in audit.get("shared_pathway_load") or []:
+        names = tuple(d["generic_name"] for d in load["drugs"])
+        enzyme.append(item(
+            "Moderate" if load.get("has_opposing_roles") else "Minor",
+            f"{load['pathway']} is used by {load['drug_count']} of these drugs "
+            f"({', '.join(load['roles'])})",
+            names=names,
+        ))
+
     adr = []
     for a in (audit.get("allergy") or {}).get("alerts") or []:
         sev = a.get("severity")
         if sev in BANDS:
             adr.append(item(sev, f"allergy: {a.get('generic_name')}"))
+    # An adverse reaction two of these drugs are both documented to cause is an
+    # added burden, not two separate notes.
+    organ_overlap: dict[str, list[str]] = {}
+    for organ_name, rows in (p6.get("organ_actionable_by_system") or {}).items():
+        if organ_name == "REPRODUCTIVE" and not pregnancy:
+            continue
+        drugs = sorted({r["generic_name"] for r in rows})
+        if len(drugs) >= 2:
+            organ_overlap[organ_name] = drugs
+    for organ_name, drugs in organ_overlap.items():
+        adr.append(item(
+            "Major" if len(drugs) >= 3 else "Moderate",
+            f"{len(drugs)} of these drugs carry documented {organ_name.lower()} reactions "
+            f"({', '.join(drugs)})",
+            names=tuple(drugs),
+        ))
 
     param = []
     for n in audit.get("nice_alerts") or []:
@@ -148,8 +198,8 @@ def score_audit(audit: dict, patient_context) -> dict:
         "ddi": (ddi, 0, ("ddi_evidence_rules",)),
         "adr": (adr, monographs, ("ingredient_clinical_metadata", "allergy_classes")),
         "organ": (organ, 0, ("ingredient_organ_toxicity", "ingredient_renal_thresholds", "ingredient_pregnancy_risks")),
-        "enzyme": ([], pathways, ("ingredient_pk_mechanisms", "ingredient_target_actions")),
-        "pk": (pk, 0, ("ddi_evidence_rules",)),
+        "enzyme": (enzyme, pathways, ("ingredient_pk_mechanisms", "ingredient_target_actions")),
+        "pk": (pk, 0, ("ddi_evidence_rules", "ingredient_pk_mechanisms")),
         "param": (param, 0, ("nice_review_rules", "ingredient_qt_serotonin_registry")),
     }
     categories = {}

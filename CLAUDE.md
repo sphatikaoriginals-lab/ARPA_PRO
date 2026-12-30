@@ -34,11 +34,12 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
   ingredients; loads nothing.
 - `.venv/bin/python importers/import_duet_reference_data.py [--dry-run]`: load the three reference
   workbooks in `data_sources/reference/` (FDA CYP + transporter lists, NTI drugs, prodrugs, fe/fm/Fg,
-  inhibition strength, observed AUC ratios, 8,604 measured ChEMBL constants, 1,219 ChEMBL target actions).
-  Needs migrations 0005 and 0006. Loaded 2026-12-30 (backup: backups/arpa_pro-before-duet-20261230.dump).
+  inhibition strength, observed AUC ratios, 8,604 measured ChEMBL constants, 1,219 ChEMBL target actions,
+  and from 2026-12-30 the PK pathway workbook: 1,038 PK profiles, 7,463 source quotes, 178 conflicts,
+  58 kinetic constants). Needs migrations 0005, 0006 and 0007. Loaded 2026-12-30 (backup: backups/arpa_pro-before-duet-20261230.dump).
   Names it could not resolve to ONE ARPA ingredient: data_sources/duet_import_skipped.csv.
 - `.venv/bin/python scripts/test_risk_score.py`: run after changing risk_score.py.
-- `.venv/bin/python scripts/test_reference_data.py`: 27 checks on the reference tables above.
+- `.venv/bin/python scripts/test_reference_data.py`: 28 checks on the reference tables above.
 - `.venv/bin/python scripts/test_apollo_atc.py`: 59 checks for the Apollo -> ATC mapper. Run after changing apollo_atc.py.
 - `.venv/bin/python scripts/test_clinical_rules.py`: 46 clinical regression checks. Run after ANY change to
   app.py, salt_forms.py or the registries.
@@ -76,6 +77,24 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
   CYP3A4 IV has five, 0.536 to 0.802), `ingredient_gut_availability` (Fg), `perpetrator_effect_strength`
   (IR/IC), `ddi_observed_aucr` (observed clinical AUC ratios), `ingredient_target_constants` (IC50/Ki/%
   inhibition, 251 rows flagged needs_human_check). Nothing in these tables fires an alert on its own yet.
+
+- Per-ingredient PK profiles (migration 0007, `reviewed_by` NULL): `ingredient_pk_profile` (1,038 drugs +
+  106 biologics: F, Tmax, food effect, protein binding, Vd, metabolising enzymes, inhibition/induction,
+  active metabolites, transporters, fe, elimination route, half-life, clearance, fm, kept as the source
+  printed them), `ingredient_pk_provenance` (7,463 verbatim quotes, one per field+source),
+  `ingredient_pk_conflicts` (178 fields where two labels disagree -- both readings kept),
+  `ingredient_kinetic_constants` (58: induction Indmax/EC50, time-dependent inhibition KI/kinact,
+  Ki read from papers -- the numbers ChEMBL does not hold).
+
+- Mechanism engine (`find_pathway_crossings` in app.py, audit key `pathway_crossings`): crosses the
+  prescribed drugs' enzyme/transporter rows -- one drug blocks or induces a pathway another one is
+  cleared or carried by. This finds interactions with NO hand-written rule (carbamazepine +
+  atorvastatin), which previously reported "no rule matched". Severity = FDA perpetrator strength +
+  victim sensitivity, escalated one step for an NTI victim. Prodrugs run the other way (omeprazole
+  blocking CYP2C19 gives LESS active clopidogrel, not more) via `ingredient_prodrug_activation`.
+  Each finding is marked `mechanistic: true` (a mechanism, not a study of that pair) and
+  `covered_by_rule` where a written rule already covers the pair, so it is not scored twice.
+  `shared_pathway_load` is the same data seen per pathway, for the enzyme/protein category.
 
 - `risk_score.py`: dashboard category scores (`risk_scores` in the audit). Label = worst finding's severity and
   the % stays inside that label's band; ungraded records get no %. Weights are NOT clinically reviewed.

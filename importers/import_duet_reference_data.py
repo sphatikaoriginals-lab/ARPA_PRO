@@ -42,6 +42,7 @@ BOOK_DIR = Path(config.DUET_REFERENCE_DIR)
 CYP_BOOK = "ARPA_Pro_CYP_engine_reference_data_Dec2026.xlsx"
 CONST_BOOK = "ARPA_Pro_enzyme_protein_constants_Dec2026.xlsx"
 PD_BOOK = "ARPA_Pro_pharmacodynamics_Dec2026.xlsx"
+PK_BOOK = "ARPA_Pro_PK_pathways_Dec2026.xlsx"
 
 SKIP_CSV = Path(__file__).resolve().parent.parent / "data_sources" / "duet_import_skipped.csv"
 
@@ -551,12 +552,193 @@ def load_constants(cur, names: Names) -> int:
     return written
 
 
+PK_COLUMNS = [
+    ("molecule_class", "Molecule class"),
+    ("oral_bioavailability", "Oral bioavailability (F)"),
+    ("tmax", "Tmax"),
+    ("food_effect", "Food effect"),
+    ("protein_binding", "Plasma protein binding"),
+    ("volume_distribution", "Volume of distribution"),
+    ("metabolising_enzymes", "Metabolising enzymes (substrate, major/minor)"),
+    ("enzyme_inhibition", "Enzyme inhibition"),
+    ("enzyme_induction", "Enzyme induction"),
+    ("active_metabolites", "Active metabolites"),
+    ("prodrug_activation", "Prodrug and activating enzyme"),
+    ("transporter_substrate", "Transporter substrate"),
+    ("transporter_inhibitor", "Transporter inhibitor"),
+    ("fe_unchanged", "fe (fraction excreted unchanged in urine)"),
+    ("elimination_route", "Main route of elimination"),
+    ("half_life", "Terminal half-life"),
+    ("clearance", "Clearance"),
+    ("fm_metabolised", "fm (1 - fe)"),
+    ("fm_basis", "fm basis"),
+    ("sources_used", "Sources used"),
+    ("note", "Note"),
+]
+
+
+def load_pk_profiles(cur, names: Names) -> dict[str, int]:
+    """Per-ingredient PK: what the label says, with the sentence it says it in."""
+    counts = {"profiles": 0, "biologics": 0, "provenance": 0, "conflicts": 0}
+    columns = ", ".join(c for c, _ in PK_COLUMNS)
+    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c, _ in PK_COLUMNS)
+    placeholders = ", ".join(["%s"] * (len(PK_COLUMNS) + 4))
+
+    for row in sheet(PK_BOOK, "PK pathways"):
+        ing_id = names.find(row["Ingredient (WHO name)"], "PK pathways")
+        if not ing_id:
+            continue
+        values = [str(row.get(header) or "") or None for _, header in PK_COLUMNS]
+        filled = num(row.get("Fields filled"))
+        cur.execute(
+            f"""
+            INSERT INTO ingredient_pk_profile (ingredient_id, {columns}, fields_filled, is_biologic, source)
+            VALUES ({placeholders})
+            ON CONFLICT (ingredient_id) DO UPDATE SET
+                {updates}, fields_filled = EXCLUDED.fields_filled, source = EXCLUDED.source
+            """,
+            [ing_id, *values, int(filled) if filled else None, False, PK_BOOK],
+        )
+        counts["profiles"] += 1
+
+    # Biologics have their own tab: no CYP, transporter or fe columns apply.
+    for row in sheet(PK_BOOK, "Biologics"):
+        ing_id = names.find(row["Ingredient"], "PK pathways (biologics)")
+        if not ing_id:
+            continue
+        cur.execute(
+            """
+            INSERT INTO ingredient_pk_profile
+                (ingredient_id, oral_bioavailability, tmax, volume_distribution, half_life,
+                 clearance, elimination_route, note, is_biologic, source)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s)
+            ON CONFLICT (ingredient_id) DO UPDATE SET
+                half_life = EXCLUDED.half_life, note = EXCLUDED.note, is_biologic = TRUE
+            """,
+            (ing_id, str(row.get("Oral bioavailability (F)") or "") or None,
+             str(row.get("Tmax") or "") or None, str(row.get("Volume of distribution") or "") or None,
+             str(row.get("Terminal half-life") or "") or None, str(row.get("Clearance") or "") or None,
+             str(row.get("Main route of elimination") or "") or None,
+             str(row.get("Note") or "") or None, PK_BOOK),
+        )
+        counts["biologics"] += 1
+
+    cur.execute("DELETE FROM ingredient_pk_provenance")
+    for row in sheet(PK_BOOK, "Provenance"):
+        ing_id = names.find(row["Ingredient"], "PK provenance")
+        quote = str(row.get("Verbatim quote from the source") or "").strip()
+        if not ing_id or not quote:
+            continue
+        cur.execute(
+            """
+            INSERT INTO ingredient_pk_provenance
+                (ingredient_id, field, value_recorded, source_quote, source_title, source_kind,
+                 source_date, date_read, source_url)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (ing_id, str(row.get("Field") or "unnamed"), str(row.get("Value as recorded") or "") or None,
+             quote, str(row.get("Source title") or "") or None, str(row.get("Source kind") or "") or None,
+             str(row.get("Source date") or "") or None, str(row.get("Date read") or "") or None,
+             str(row.get("Source URL") or "") or None),
+        )
+        counts["provenance"] += 1
+
+    cur.execute("DELETE FROM ingredient_pk_conflicts")
+    for row in sheet(PK_BOOK, "Conflicts"):
+        ing_id = names.find(row["Ingredient"], "PK conflicts")
+        if not ing_id:
+            continue
+        cur.execute(
+            """
+            INSERT INTO ingredient_pk_conflicts (ingredient_id, field, values_disagree, source_ids, sources)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (ing_id, str(row.get("Field") or "unnamed"), str(row.get("Values that disagree") or ""),
+             str(row.get("Source ids") or "") or None, str(row.get("Sources") or "") or None),
+        )
+        counts["conflicts"] += 1
+    return counts
+
+
+def load_kinetic_constants(cur, names: Names) -> int:
+    """Induction, time-dependent inhibition and Ki values read from papers."""
+    cur.execute("DELETE FROM ingredient_kinetic_constants")
+    written = 0
+
+    for row in sheet(CONST_BOOK, "Induction constants"):
+        ing_id = names.find(row["Ingredient"], "induction constants")
+        if not ing_id:
+            continue
+        cur.execute(
+            """
+            INSERT INTO ingredient_kinetic_constants
+                (ingredient_id, target_label, kind, parameter, value_as_printed, value_numeric, units,
+                 second_parameter, second_value, second_units, test_system, source, doi, pmid,
+                 source_url, date_read, note)
+            VALUES (%s,%s,'induction',%s,%s,%s,%s,'EC50',%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """,
+            (ing_id, str(row.get("Target") or "unnamed"), str(row.get("Parameter") or "Indmax"),
+             str(row.get("Value as printed") or "") or None, num(row.get("Emax (derived, see note)")),
+             str(row.get("Units") or "") or None, str(row.get("EC50 as printed") or "") or None,
+             str(row.get("EC50 units") or "") or None, str(row.get("Assay and test system") or "") or None,
+             str(row.get("Source") or ""), str(row.get("DOI") or "") or None,
+             str(row.get("PMID") or "") or None, str(row.get("Page read at") or "") or None,
+             str(row.get("Date read") or "") or None, str(row.get("Note") or "") or None),
+        )
+        written += 1
+
+    for row in sheet(CONST_BOOK, "Time-dependent inhibition"):
+        ing_id = names.find(row["Ingredient"], "time-dependent inhibition")
+        if not ing_id:
+            continue
+        cur.execute(
+            """
+            INSERT INTO ingredient_kinetic_constants
+                (ingredient_id, target_label, kind, parameter, value_as_printed, value_numeric, units,
+                 second_parameter, second_value, second_units, test_system, source, source_url,
+                 date_read, note)
+            VALUES (%s,%s,'time_dependent_inhibition','KI',%s,%s,%s,'kinact',%s,%s,%s,%s,%s,%s,%s)
+            """,
+            (ing_id, str(row.get("Target") or "unnamed"), str(row.get("KI") or "") or None,
+             num(row.get("KI")), str(row.get("KI units") or "") or None,
+             str(row.get("kinact") or "") or None, str(row.get("kinact units") or "") or None,
+             str(row.get("Test system") or "") or None,
+             f"{row.get('Primary study the value came from') or ''} "
+             f"(via {row.get('Where this row came from') or 'review'})".strip(),
+             str(row.get("Page read at") or "") or None, str(row.get("Date read") or "") or None,
+             str(row.get("Note") or "") or None),
+        )
+        written += 1
+
+    for row in sheet(CONST_BOOK, "Literature inhibition"):
+        ing_id = names.find(row["Ingredient"], "literature inhibition")
+        if not ing_id:
+            continue
+        cur.execute(
+            """
+            INSERT INTO ingredient_kinetic_constants
+                (ingredient_id, target_label, kind, parameter, value_as_printed, value_numeric, units,
+                 test_system, derivation, source, doi, source_url, date_read, note)
+            VALUES (%s,%s,'literature_inhibition',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """,
+            (ing_id, str(row.get("Target") or "unnamed"), str(row.get("Parameter") or "Ki"),
+             str(row.get("Value") or "") or None, num(row.get("Value")),
+             str(row.get("Units") or "") or None, str(row.get("Test system") or "") or None,
+             str(row.get("How the value was arrived at") or "") or None, str(row.get("Source") or ""),
+             str(row.get("DOI") or "") or None, str(row.get("Page read at") or "") or None,
+             str(row.get("Date read") or "") or None,
+             str(row.get("Read this before using the value") or "") or None),
+        )
+        written += 1
+    return written
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="count everything, write nothing")
     args = parser.parse_args()
 
-    missing = [b for b in (CYP_BOOK, CONST_BOOK, PD_BOOK) if not (BOOK_DIR / b).is_file()]
+    missing = [b for b in (CYP_BOOK, CONST_BOOK, PD_BOOK, PK_BOOK) if not (BOOK_DIR / b).is_file()]
     if missing:
         print(f"Workbook not found in {BOOK_DIR}: {', '.join(missing)}", file=sys.stderr)
         return 1
@@ -575,6 +757,8 @@ def main() -> int:
             aucr = load_aucr(cur, names)
             pd_counts = load_targets_and_actions(cur, names)
             constants = load_constants(cur, names)
+            pk_profiles = load_pk_profiles(cur, names)
+            kinetic = load_kinetic_constants(cur, names)
 
         if args.dry_run:
             conn.rollback()
@@ -593,6 +777,9 @@ def main() -> int:
     print(f"  observed AUCR   {aucr}")
     print(f"  targets         {pd_counts['targets']}, target actions {pd_counts['actions']}")
     print(f"  measured constants {constants}")
+    print(f"  PK profiles     {pk_profiles['profiles']} (+{pk_profiles['biologics']} biologics), "
+          f"source quotes {pk_profiles['provenance']}, conflicts kept {pk_profiles['conflicts']}")
+    print(f"  kinetic constants  {kinetic}  (induction, time-dependent inhibition, literature Ki)")
 
     seen = set()
     rows = [r for r in names.skipped if not (r[:2] in seen or seen.add(r[:2]))]
