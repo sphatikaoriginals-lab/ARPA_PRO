@@ -158,7 +158,8 @@ def score_audit(audit: dict, patient_context) -> dict:
     for a in (audit.get("allergy") or {}).get("alerts") or []:
         sev = a.get("severity")
         if sev in BANDS:
-            adr.append(item(sev, f"allergy: {a.get('generic_name')}"))
+            kind = "excipient" if a.get("kind") == "excipient" else "allergy"
+            adr.append(item(sev, f"{kind}: {a.get('generic_name')} / {a.get('allergy_class')}"))
     # An adverse reaction two of these drugs are both documented to cause is an
     # added burden, not two separate notes.
     organ_overlap: dict[str, list[str]] = {}

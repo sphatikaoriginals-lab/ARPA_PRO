@@ -1409,7 +1409,18 @@
         pregnancy_status: pat.pregnancy || "Not applicable",
         has_asthma_copd: Boolean(pat.hasAsthmaCopd),
         potassium_meq_l: kStr ? Number(kStr) : null,
+        // Allergies were missing from this payload, so an allergy typed on the
+        // Patient screen was never checked by the main Safety Analysis run --
+        // the one place a prescriber would assume it had been.
+        allergies: splitAllergyTerms(pat.allergies),
       };
+    }
+
+    // "Not entered" is the placeholder the Patient screen stores, not an allergy.
+    function splitAllergyTerms(value) {
+      const text = (value || "").trim();
+      if (!text || text.toLowerCase() === "not entered") return [];
+      return text.split(/[,;/]+/).map((s) => s.trim()).filter(Boolean);
     }
 
     function applyTheme() {
@@ -3516,8 +3527,17 @@
           ))
         );
       } else if (key === "adr") {
-        (a.rawAudit?.allergy?.alerts || []).slice(0, 3).forEach((al) =>
-          rows.push(line(`Allergy: ${al.generic_name} — ${al.severity}`, al.reason || al.explanation || ""))
+        (a.rawAudit?.allergy?.alerts || []).slice(0, 4).forEach((al) =>
+          rows.push(line(
+            `${al.kind === "excipient" ? "Excipient" : "Allergy"}: ${al.generic_name} / ${al.allergy_class || ""} — ${al.severity}`,
+            al.clinical_management || al.reason || al.explanation || "",
+            al.kind === "excipient" ? (al.confidence === "confirmed" ? "label-confirmed" : "general knowledge") : ""
+          ))
+        );
+        // A row that says an allergen is NOT a reason to avoid the drug is shown
+        // too: it answers the question the prescriber was about to ask.
+        (a.rawAudit?.allergy?.reassurances || []).slice(0, 2).forEach((r) =>
+          rows.push(line(`Not a reason to avoid: ${r.generic_name}`, r.clinical_management, "checked"))
         );
         (a.adverseEffects || []).slice(0, 5).forEach((p) =>
           rows.push(line(

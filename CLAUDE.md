@@ -38,7 +38,13 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
   and from 2026-12-30 the PK pathway workbook: 1,038 PK profiles, 7,463 source quotes, 178 conflicts,
   58 kinetic constants). Needs migrations 0005, 0006 and 0007. Loaded 2026-12-30 (backup: backups/arpa_pro-before-duet-20261230.dump).
   Names it could not resolve to ONE ARPA ingredient: data_sources/duet_import_skipped.csv.
+- `.venv/bin/python importers/import_atc_pdf_references.py [--dry-run]`: load the six reference PDFs
+  in `data_sources/reference/pdf/` (migrations 0008-0010). Loaded 2026-12-31
+  (backup: backups/arpa_pro-before-pdfrefs-20261231.dump). Re-runnable; it fails loudly rather than
+  letting a card fall into ON CONFLICT DO NOTHING.
 - `.venv/bin/python scripts/test_risk_score.py`: run after changing risk_score.py.
+- `.venv/bin/python scripts/test_pdf_references.py`: 37 checks on the PDF reference data and the
+  excipient allergy path. Run after changing import_atc_pdf_references.py or evaluate_allergies.
 - `.venv/bin/python scripts/test_reference_data.py`: 28 checks on the reference tables above.
 - `.venv/bin/python scripts/test_apollo_atc.py`: 59 checks for the Apollo -> ATC mapper. Run after changing apollo_atc.py.
 - `.venv/bin/python scripts/test_clinical_rules.py`: 46 clinical regression checks. Run after ANY change to
@@ -96,8 +102,53 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
   `covered_by_rule` where a written rule already covers the pair, so it is not scored twice.
   `shared_pathway_load` is the same data seen per pathway, for the enzyme/protein category.
 
+- Reference data from the six PDFs (migrations 0008/0009/0010, `reviewed_by` NULL):
+  `atc_safety_cards` (479 cards over 380 ATC codes, A01-A07: ingredients, ADRs, DDI, PK/PD, organ
+  toxicity, food allergy, food-drug interaction, each card's own Source line). REFERENCE TEXT ONLY --
+  the PDFs say most rows are general pharmacology knowledge and were not checked line by line, so no
+  card drives a severity and the table is deliberately NOT in CLINICAL_CHECK_TABLES. A drug can hold
+  two cards under one code (oral and injection: fosaprepitant IV vs aprepitant oral), so the key is
+  (atc_code, source_document, drug_name).
+  `ingredient_candidates` (the 214 "missing" medicines). The PDF means missing from
+  ARPA_Pro_India_allopathic.xlsx, NOT from this database: 164 already have products here, 41 are
+  ingredients with no product, and only 9 are absent. `gap` says which. They are NOT written into
+  `ingredients`: a name that resolves with no safety data behind it makes every check read
+  "no rule matched", which looks like "safe". Strengths are unverified and must not be used for dosing.
+  `hepatic_model_proteins` (39) and `hepatic_model_gates` (18, G0-G17): the liver model's own tables.
+  The source calls itself an uncalibrated research framework and not validated clinical software;
+  these describe an engine that does not exist yet and fire nothing.
+
+- `atc_excipient_allergens` (137 code-allergen rows) is the ONE table from the PDFs that fires alerts,
+  because it is read off product labels. Checked in `_excipient_allergen_alerts` for EVERY allergy term
+  the patient gives, including ones no drug-allergy class knows ("sesame", "isabgol") -- before this
+  ran they fell into unmatched_terms while a contraindicated excipient sat in the prescription.
+  `action` 'contraindicated' -> Contraindicated (and raises overall risk to CRITICAL), 'monitor' ->
+  Major, 'trace_possible'/'ask' -> Moderate, 'high_sensitivity_only' -> Minor. `action` 'not_a_reason'
+  is NEVER an alert: one row says shellfish allergy is not iodine allergy, so it is returned in
+  `allergy.reassurances` instead. Overlapping PDFs are deduped to one alert at the strongest action.
+  Every alert says the allergen is usually an excipient, so the pack in hand must be checked.
+
 - `risk_score.py`: dashboard category scores (`risk_scores` in the audit). Label = worst finding's severity and
   the % stays inside that label's band; ungraded records get no %. Weights are NOT clinically reviewed.
+
+## Coverage scope (from ARPA_Pro_Coverage_Scope.pdf, 22 Dec 2026 -- a decision, not data)
+Which enzymes, transporters and PD axes the prototype covers. Kept here because it is a scope call,
+not something to put in a table.
+- Tier 1 CYPs, non-negotiable: CYP3A4, CYP2D6, CYP2C9, CYP2C19, CYP1A2. All five are defined in the
+  FDA index substrate/inhibitor/inducer tables, so strong/moderate/weak data actually exists.
+- Tier 2, in the prototype for India-specific reasons: CYP2E1 (paracetamol -> NAPQI; isoniazid and
+  alcohol both induce it -- TB programme + paracetamol is the real hepatotoxicity overlap),
+  CYP2B6 (efavirenz, bupropion, methadone -- NACO ART regimens), CYP2C8 (repaglinide + gemfibrozil,
+  AUC ~8x). CYP3A5 *3 matters mainly for tacrolimus dosing: phase 2, not an OPD pad.
+- Out of scope: CYP2A6, 2J2, 1B1, 2C18, 4A11 (DDI yield too low), CYP4F2 (warfarin dosing is a
+  separate feature). Net 8 CYPs; more than that is scope creep.
+- Non-CYP enzymes carry more deaths than the CYPs: NAT2 (~60% slow acetylators in India, INH
+  hepatotoxicity), XO (allopurinol + azathioprine, AUC 4-5x, fatal myelosuppression), TPMT, UGT1A4/2B7
+  (valproate + lamotrigine, AUC 2x, SJS/TEN), DPYD, and G6PD (2-10% prevalence; primaquine,
+  nitrofurantoin, cotrimoxazole, dapsone -- malaria, UTI and leprosy programmes all collide with it).
+  G6PD alone is worth more to an Indian OPD tool than half the CYPs.
+- Transporters: P-gp (digoxin + amiodarone/verapamil/clarithromycin is the top transporter DDI
+  globally), OATP1B1 and the rest per the PDF.
 
 ## Safety rules for any change
 - Every medicine must be confirmed by the doctor before analysis. `confirmed_items` in the audit

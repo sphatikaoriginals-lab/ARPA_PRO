@@ -162,6 +162,11 @@ _KNOWN_TABLES: frozenset[str] = frozenset({
     "ingredient_pregnancy_risks",
     "allergy_classes",
     "allergy_cross_reactions",
+    "atc_safety_cards",
+    "atc_excipient_allergens",
+    "ingredient_candidates",
+    "hepatic_model_proteins",
+    "hepatic_model_gates",
     # reference tables counted by /api/stats
     "biological_targets",
     "biological_pathways",
@@ -210,6 +215,7 @@ CLINICAL_CHECK_TABLES: tuple[tuple[str, str], ...] = (
     ("ingredient_qt_serotonin_registry", "QT prolongation & serotonin burden"),
     ("ingredient_pregnancy_risks", "Pregnancy & lactation risks"),
     ("allergy_classes", "Drug allergy classes"),
+    ("atc_excipient_allergens", "Excipient and food allergens by ATC code"),
     ("ingredient_nti_status", "Narrow therapeutic index drugs"),
 )
 
@@ -1887,6 +1893,7 @@ def evaluate_allergies(
     ]
 
     matched: dict[str, dict] = {}
+    unmatched: list[str] = []
     for term in terms:
         hit = None
         for c in classes:
@@ -1897,9 +1904,26 @@ def evaluate_allergies(
             matched[hit["key"]] = hit
             result["classes_checked"].append({"term": term, "class": hit["label"]})
         else:
-            result["unmatched_terms"].append(term)
+            unmatched.append(term)
+
+    # Food and excipient allergens are checked for EVERY term, including ones no
+    # drug-allergy class knows. "sesame" and "isabgol" are not drug classes, and
+    # before this ran they fell straight into unmatched_terms while a
+    # contraindicated excipient sat in the prescription.
+    excipient_alerts, reassurances, excipient_terms = _excipient_allergen_alerts(
+        cur, unique_ingredients, terms
+    )
+    result["reassurances"] = reassurances
+    for term in excipient_terms:
+        if not any(c["term"] == term for c in result["classes_checked"]):
+            result["classes_checked"].append({"term": term, "class": "food or excipient allergen"})
+    result["unmatched_terms"] = [t for t in unmatched if t not in excipient_terms]
 
     if not matched:
+        result["alerts"] = sorted(
+            excipient_alerts,
+            key=lambda a: (SEVERITY_ORDER.get(a["severity"], 9), a["generic_name"]),
+        )
         return result
 
     cross: dict[str, list[dict]] = {}
@@ -1961,8 +1985,115 @@ def evaluate_allergies(
                         "reviewed_by": x["reviewed_by"],
                     })
 
+    result["alerts"].extend(excipient_alerts)
+
     result["alerts"].sort(key=lambda a: (SEVERITY_ORDER.get(a["severity"], 9), a["generic_name"]))
     return result
+
+
+# What an excipient row means for the prescriber. A row marked 'not_a_reason'
+# is deliberately absent: it is a reassurance, never an alert.
+_EXCIPIENT_SEVERITY = {
+    "contraindicated": "Contraindicated",
+    "monitor": "Major",
+    "trace_possible": "Moderate",
+    "ask": "Moderate",
+    "high_sensitivity_only": "Minor",
+}
+
+
+def _excipient_allergen_alerts(
+    cur: psycopg.Cursor, unique_ingredients: dict[str, dict], terms: list[str]
+) -> tuple[list[dict], list[dict], set[str]]:
+    """Food and excipient allergens, matched on the drug's ATC code.
+
+    The allergen is usually in the excipient, not the active ingredient, so it
+    changes with the brand: an alert here always says to check the pack in hand.
+
+    One row type says the opposite -- that a named allergen is NOT a reason to
+    avoid the drug (shellfish allergy is not iodine allergy). Those are returned
+    separately as reassurances, because turning one into an alert would invent a
+    contraindication out of a sentence written to prevent one.
+    """
+    if not terms or not table_exists(cur, "atc_excipient_allergens"):
+        return [], [], set()
+
+    codes = {
+        (u.get("primary_atc") or ""): iid
+        for iid, u in unique_ingredients.items()
+        if u.get("primary_atc")
+    }
+    if not codes:
+        return [], [], set()
+
+    cur.execute(
+        """
+        SELECT atc_code, allergen, patient_terms, confidence, action, note,
+               source_document, reviewed_by
+        FROM atc_excipient_allergens
+        WHERE atc_code = ANY(%s)
+        """,
+        (list(codes.keys()),),
+    )
+    # Two of the source PDFs cover overlapping ATC ranges, so the same drug and
+    # allergen can arrive twice. The doctor is shown it once, at the strongest
+    # action either source gives, with both sources named.
+    strongest: dict[tuple[str, str], dict] = {}
+    reassurances: list[dict] = []
+    terms_understood: set[str] = set()
+    for code, allergen, pterms, confidence, action, note, doc, reviewed_by in cur.fetchall():
+        term_hit = next(
+            (t for t in terms if any(t == p or t in p or p in t for p in (pterms or []))),
+            None,
+        )
+        if not term_hit:
+            continue
+        terms_understood.add(term_hit)
+        ing = unique_ingredients[codes[code]]
+        common = {
+            "generic_name": ing["generic_name"],
+            "brands": sorted(set(ing.get("brands") or [])),
+            "allergy_class": allergen,
+            "atc_code": code,
+            "patient_term": term_hit,
+            "confidence": confidence,
+            "evidence_note": note,
+            "source_document": doc,
+            "reviewed_by": reviewed_by,
+        }
+        if action == "not_a_reason":
+            reassurances.append({
+                **common,
+                "kind": "excipient_not_a_reason",
+                "clinical_management":
+                    f"The patient reports an allergy to {allergen.lower()}, but this is "
+                    f"not a reason to avoid {ing['generic_name']}. {note}",
+            })
+            continue
+        alert = {
+            **common,
+            "kind": "excipient",
+            "severity": _EXCIPIENT_SEVERITY.get(action, "Moderate"),
+            "action": action,
+            "clinical_management":
+                f"The patient reports an allergy to {allergen.lower()}. {note} "
+                + ("Confirmed in a source for at least one product under this code. "
+                   if confidence == "confirmed"
+                   else "Not confirmed for a specific product: from general knowledge. ")
+                + "The allergen is usually an excipient, so it changes with the brand: "
+                  "check the pack in hand.",
+        }
+        key = (ing["ingredient_id"], allergen)
+        held = strongest.get(key)
+        if held is None or SEVERITY_ORDER.get(alert["severity"], 9) < SEVERITY_ORDER.get(
+            held["severity"], 9
+        ):
+            if held is not None:
+                alert["source_document"] = f"{alert['source_document']}; {held['source_document']}"
+            strongest[key] = alert
+        elif doc not in held["source_document"]:
+            held["source_document"] += f"; {doc}"
+    return list(strongest.values()), reassurances, terms_understood
 
 
 def evaluate_phase6_registries(
@@ -2761,11 +2892,20 @@ def audit_prescription(body: PrescriptionAuditRequest):
 
     allergy_direct = sum(1 for a in allergy["alerts"] if a["kind"] == "direct")
     allergy_cross = sum(1 for a in allergy["alerts"] if a["kind"] == "cross_class")
+    allergy_excipient = sum(1 for a in allergy["alerts"] if a["kind"] == "excipient")
+
+    allergy_excipient_contra = sum(
+        1 for a in allergy["alerts"]
+        if a["kind"] == "excipient" and a["severity"] == "Contraindicated"
+    )
 
     # A drug from a class the patient reacted to is as serious as a
     # contraindicated interaction, so it raises the overall tier the same way.
+    # So does an excipient the label itself calls contraindicated: a peanut
+    # allergy against an arachis oil enema is not a lesser finding.
     if (contra_cnt > 0 or renal_contra > 0 or preg_contra > 0 or pulm_contra > 0
-            or sero_tier == "CRITICAL" or allergy_direct > 0):
+            or sero_tier == "CRITICAL" or allergy_direct > 0
+            or allergy_excipient_contra > 0):
         overall_risk = "CRITICAL"
     elif major_cnt > 0 or nice_high_cnt > 0 or renal_major > 0 or preg_major > 0 or qt_tier == "HIGH" or sero_tier == "HIGH":
         overall_risk = "HIGH"
@@ -2835,6 +2975,7 @@ def audit_prescription(body: PrescriptionAuditRequest):
             "shared_reactome_pathways": len(shared_pathways),
             "allergy_alerts": allergy_direct,
             "allergy_cross_class_alerts": allergy_cross,
+            "allergy_excipient_alerts": allergy_excipient,
             "allergy_terms_not_understood": len(allergy["unmatched_terms"]),
             "renal_alerts": len(phase6_registries["renal_alerts"]),
             "qt_risk_tier": qt_tier,
