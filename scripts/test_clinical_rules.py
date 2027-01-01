@@ -195,6 +195,42 @@ text, omitted = _app.trim_audit_payload(big)
 check("an oversized payload stays valid JSON", isinstance(_json.loads(text), dict))
 check("dropped alerts are counted, not lost silently", omitted == 40 - len(_json.loads(text)["ddi_alerts"]))
 
+# ---------------------------------------------------------------------------
+# Organ toxicity: a label paragraph is not an organ mechanism
+# ---------------------------------------------------------------------------
+print("\nOrgan toxicity separates real mechanisms from copied label text")
+r = audit(["Aceclofenac", "Warfarin"])
+p6 = r.get("phase6_registries", {})
+rows = [x for v in p6.get("organ_toxicity_by_system", {}).values() for x in v]
+if not rows:
+    check("organ rows came back for aceclofenac + warfarin", False, "no rows")
+else:
+    check("no mojibake reaches the organ findings",
+          not any(ch in (x["mechanism"] or "") for x in rows for ch in "\u00c3\u00c2\u00e2"),
+          "the same cp1252 damage that printed on the liver card")
+
+    generic = [x for x in rows if x["mechanism_is_label_text"]]
+    specific = [x for x in rows if not x["mechanism_is_label_text"]]
+    check("a paragraph pasted into several organ systems is marked as label text",
+          len(generic) >= 4, f"{len(generic)} marked")
+    check("a mechanism written for one organ is NOT marked as label text",
+          any("prostaglandin" in (x["mechanism"] or "").lower() for x in specific),
+          "the NSAID AKI mechanism must survive as a real finding")
+
+    warfarin_liver = [x for x in rows
+                      if x["organ_system"] == "HEPATOTOXICITY" and x["generic_name"] == "Warfarin"]
+    check("warfarin's liver 'mechanism' is recognised as label text",
+          bool(warfarin_liver) and warfarin_liver[0]["mechanism_is_label_text"],
+          "it is a contraindications list and says nothing about the liver")
+
+    actionable = p6.get("organ_actionable_by_system", {})
+    flagged = [k for k, v in actionable.items() if v]
+    check("only the systems with a real mechanism need action",
+          sorted(flagged) == ["NEPHROTOXICITY", "REPRODUCTIVE"], str(sorted(flagged)))
+    check("nothing is dropped: the rest is kept as a reference profile",
+          sum(len(v) for v in p6.get("organ_reference_by_system", {}).values()) >= 6,
+          "a finding that is not actionable must still be reachable")
+
 print(f"\n  {results['pass']} passed, {results['fail']} failed, {results['skip']} skipped")
 
 # A SKIP means the drug was not in the database, so the clinical expectation was

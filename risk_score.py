@@ -197,7 +197,8 @@ def score_audit(audit: dict, patient_context) -> dict:
     # category -> (graded findings, ungraded record count, tables the check needs)
     plan = {
         "ddi": (ddi, 0, ("ddi_evidence_rules",)),
-        "adr": (adr, monographs, ("ingredient_clinical_metadata", "allergy_classes")),
+        "adr": (adr, monographs + len(audit.get("adverse_effects_ranked") or []),
+                ("ingredient_clinical_metadata", "allergy_classes")),
         "organ": (organ, 0, ("ingredient_organ_toxicity", "ingredient_renal_thresholds", "ingredient_pregnancy_risks")),
         "enzyme": (enzyme, pathways, ("ingredient_pk_mechanisms", "ingredient_target_actions")),
         "pk": (pk, 0, ("ddi_evidence_rules", "ingredient_pk_mechanisms")),

@@ -128,6 +128,45 @@ It is decision SUPPORT. The doctor decides. Never auto-accept a medicine or hide
   `allergy.reassurances` instead. Overlapping PDFs are deduped to one alert at the strongest action.
   Every alert says the allergen is usually an excipient, so the pack in hand must be checked.
 
+- ADR as a ranked list (`extract_adverse_effects` / `get_adverse_effect_lists` in app.py, audit keys
+  `adverse_effects_ranked` and `adverse_effects_no_list`): the label's ADR paragraph is split into
+  separate reactions and ranked serious -> very common -> common -> frequency not stated -> uncommon
+  -> rare. A serious reaction leads the list whatever its frequency, with the frequency printed on it.
+  Reformatting only: every item keeps the sentence it came from in `verbatim` (shown on hover). The
+  splitting rules exist because each one loses meaning if skipped -- a sentence opening with a
+  qualifier ("Rare: low blood counts, anaphylaxis") passes it to EVERY item in that sentence; a comma
+  inside brackets ("(3.5% at 1,600 mg/day vs 2.3% placebo)") never splits; a fragment opening with
+  "mainly/especially/in patients" is re-attached to the reaction before it instead of becoming a
+  reaction of its own; "and" never splits an item, only a leading Oxford "and" is dropped.
+  Source: `atc_safety_cards.adrs`, which covers ATC A01-A07 ONLY, so most prescriptions will have
+  drugs with no list -- those are named in `adverse_effects_no_list` and shown as a data gap, never
+  left out. The AI brief does not overwrite the ADR summary when a serious reaction exists: it kept
+  writing "no rule matched the ADR category" over a card listing anaphylaxis.
+
+- Label prose is repaired and listed, never dumped (`repair_label_text` / `split_clinical_list` in
+  app.py; audit keys `contraindication_items` / `toxicity_items` on each `nrces_safety_profiles` row).
+  Some NRCeS rows were stored after UTF-8 bytes were read as cp1252, so an em dash reached the screen
+  as mojibake and warfarin's contraindications printed three times over (the repeats differed only by
+  that damage). `_best_repair` decodes per sentence -- one sentence needs a single pass and another
+  three, and a shared loop stops at the first that cannot be decoded. `split_clinical_list` turns the
+  prose into points: a colon introduces a list only when the words before it say so (never for
+  "Oral LD50 (rat): 1 g/kg", where stripping the label leaves a dose with nothing to say what it
+  measures), repeated points and run-together repeats are dropped, and a bare "Also" is not a
+  contraindication. The full label wording is kept and shown under "Label wording in full".
+  The breakdown modal's ADR view (`adrModalHtml` in index.html) renders the ranked reactions, then
+  these points, per drug.
+
+- Organ toxicity: a label paragraph is not an organ mechanism. The CDSCO and NRCeS loaders pasted one
+  label blob into every organ system a keyword touched -- 1,498 of the 1,772 `ingredient_organ_toxicity`
+  rows repeat a mechanism across systems (warfarin's CONTRAINDICATIONS list was printing as its
+  hepatotoxicity mechanism). The audit marks these `mechanism_is_label_text` (same ingredient + same
+  mechanism under more than one organ_system) and the UI shows them as label text, folded away, never
+  as a mechanism. Only the 274 organ-specific rows (FDA DILIrank/LiverTox, KDIGO, PneumoTox, PLLR,
+  CredibleMeds) read as findings. The organ modal (`organModalHtml` in index.html) now follows
+  `split_organ_findings`: actionable systems first with `why_flagged`, reference profiles folded,
+  systems with no entry named last. Aceclofenac + warfarin went from 7 of 8 systems flagged to 2.
+  A short mechanism stays one sentence -- bullets are only for text that is actually a list.
+
 - `risk_score.py`: dashboard category scores (`risk_scores` in the audit). Label = worst finding's severity and
   the % stays inside that label's band; ungraded records get no %. Weights are NOT clinically reviewed.
 

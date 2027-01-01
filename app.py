@@ -2096,6 +2096,319 @@ def _excipient_allergen_alerts(
     return list(strongest.values()), reassurances, terms_understood
 
 
+# ---------------------------------------------------------------------------
+# Adverse reactions, as a ranked list instead of a paragraph
+# ---------------------------------------------------------------------------
+# How often, in the words the labels themselves use.
+_ADR_FREQ_WORDS = [
+    (re.compile(r"\bvery common\b", re.I), "very common"),
+    (re.compile(r"\b(uncommon|infrequent|less common)\b", re.I), "uncommon"),
+    (re.compile(r"\b(rare|isolated cases|single cases|very rare)\b", re.I), "rare"),
+    (re.compile(r"\bcommon\b", re.I), "common"),
+]
+# A reaction that can kill or disable, whatever its frequency. A rare one still
+# leads the list, with "rare" printed on it: hiding it under a frequency is how
+# a prescriber misses the one that matters.
+_ADR_SERIOUS = re.compile(
+    r"anaphyla|angioedema|agranulocytos|aplas|pancytopen|neutropen|thrombocytopen|"
+    r"myelosuppress|low blood counts|hepatit|hepatic failure|liver failure|cholestas|"
+    r"rhabdomyolys|stevens|toxic epidermal|\bTEN\b|\bDRESS\b|\bQT\b|torsade|arrhythm|"
+    r"bradycard|conduction delay|seizure|convuls|\bcoma\b|respiratory depression|"
+    r"haemorrhag|hemorrhag|\bbleed|nephrit|renal failure|kidney injury|suicid|fatal|"
+    r"\bdeath\b|birth defect|abortion|premature birth|uterine rupture|perforat|"
+    r"\bshock\b|infarct|stroke|psychos|lactic acidosis|hyperkal|hypocalc|"
+    r"dystonia|extrapyramidal|parkinsonism|tardive|dyskinesia|neuroleptic malignant|"
+    r"serotonin syndrome|severe skin|blistering|erythema multiforme|lupus|pancreatit|"
+    r"\bileus\b|bowel obstruction|ketoacidosis|encephalopath|hypoglyca?em|visual loss|"
+    r"hearing loss|tendon rupture|osteonecrosis|interstitial lung|pulmonary fibrosis|"
+    r"hyperthermia|\bsepsis\b|adrenal (crisis|insufficiency)", re.I)
+_ADR_RANK = {"serious": 0, "very common": 1, "common": 2, "not stated": 3,
+             "uncommon": 4, "rare": 5}
+_LEADING_QUALIFIER = re.compile(
+    r"^\s*(very common|common|uncommon|infrequent|less common|very rare|rare|serious)\s*[:\-]\s*",
+    re.I)
+# A fragment opening with one of these is not a reaction of its own: it says
+# when or in whom the one before it happens. "Confusion or agitation, mainly in
+# older adults" is one reaction, not a reaction plus "mainly in older adults".
+_ADR_CONTINUATION = re.compile(
+    r"^(mainly|chiefly|especially|particularly|usually|typically|often|more often|"
+    r"mostly|notably|including|in patients|in the elderly|in older|at doses|at high|"
+    r"then |with |after |during |on long|when )", re.I)
+# A bracket holding nothing but a frequency word is shown as a badge instead.
+_BARE_FREQUENCY_BRACKET = re.compile(
+    r"\s*\((very common|common|uncommon|infrequent|less common|very rare|rare)\)\s*$", re.I)
+
+
+def _split_adr_items(sentence: str) -> list[str]:
+    """Split one sentence into items without cutting inside a bracket.
+
+    "Headache (3.5% at 1,600 mg/day vs 2.3% placebo), diarrhoea" must not split
+    on the comma inside the figures.
+    """
+    items, buf, depth = [], [], 0
+    for ch in sentence:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        if ch in ",;" and depth == 0:
+            items.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    items.append("".join(buf))
+    out = []
+    for item in items:
+        # "nystagmus, dystonic reactions, and hallucinations" -> drop the "and"
+        # that the Oxford comma left at the front. Never split on "and" itself:
+        # "Diarrhoea and abdominal pain" is one reaction phrase, not two.
+        item = re.sub(r"^\s*(and|or)\s+", "", item.strip(), flags=re.I).strip(" .")
+        if len(item) > 2:
+            out.append(item)
+    return out
+
+
+def _adr_frequency(item: str, inherited: str | None) -> str:
+    """How often this reaction is, from the item, else from its sentence."""
+    bracket = re.search(r"\(([^)]*)\)", item)
+    hay = bracket.group(1) if bracket else ""
+    for pattern, word in _ADR_FREQ_WORDS:
+        if pattern.search(hay):
+            return word
+    percent = re.search(r"(\d+(?:\.\d+)?)\s*%", hay)
+    if percent:
+        value = float(percent.group(1))
+        return "very common" if value >= 10 else "common" if value >= 1 else "uncommon"
+    if inherited:
+        return inherited
+    for pattern, word in _ADR_FREQ_WORDS:
+        if pattern.search(item):
+            return word
+    return "not stated"
+
+
+# The characters a UTF-8 string turns into when it is read as cp1252. Counting
+# them says whether a repair pass actually helped.
+# Words that mark a colon as introducing a list, not labelling a value.
+_LIST_LEAD_IN = re.compile(
+    r"\b(contraindicat\w*|indicat\w*|includ\w*|following|reactions?|effects?|"
+    r"toxicit\w*|precautions?|warnings?|symptoms?|comprise[sd]?|are|is)\b", re.I)
+
+# An item that is only a connective, or a lead-in whose list never arrived.
+_NOT_AN_ITEM = re.compile(r"^(also|and|or|but|however|moreover|further(more)?)$", re.I)
+
+_MOJIBAKE_CHARS = set("ÃÂâ€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™šœžŸ¡¢£¤¥¦§¨©«¬®¯°±²³´µ¶·¸¹º»¼½¾¿")
+
+
+def _mojibake_score(text: str) -> int:
+    return sum(1 for ch in text if ch in _MOJIBAKE_CHARS)
+
+
+def _best_repair(text: str) -> str:
+    """Decode until the damage stops shrinking.
+
+    Done per sentence: one sentence here needs a single pass and another needs
+    three, and a shared loop stops at the first that cannot be decoded, leaving
+    the rest mangled.
+    """
+    best, current = text, text
+    for _ in range(4):
+        for codec in ("cp1252", "latin-1"):
+            try:
+                decoded = current.encode(codec).decode("utf-8")
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                continue
+            break
+        else:
+            break
+        current = decoded
+        if _mojibake_score(current) < _mojibake_score(best):
+            best = current
+    return best
+
+
+def repair_label_text(text: str | None) -> str | None:
+    """Undo double-encoded UTF-8, and drop a sentence the source repeats.
+
+    Some NRCeS rows were stored after UTF-8 bytes were read as cp1252, so an
+    em dash arrives as "a-EUR-" and worse. Warfarin's contraindications then
+    appear three times over, because the repeats differ only by that damage.
+    The text is a clinician's to read: it has to be legible and said once.
+    """
+    if not text:
+        return text
+    text = " ".join(_best_repair(part) for part in re.split(r"(?<=[.])\s+", text))
+
+    seen: set[str] = set()
+    kept: list[str] = []
+    for sentence in re.split(r"(?<=[.])\s+", text):
+        stripped = sentence.strip()
+        if not stripped:
+            continue
+        key = re.sub(r"[^a-z0-9]+", "", stripped.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(stripped)
+    return " ".join(kept)
+
+
+def split_clinical_list(text: str | None, limit: int = 24) -> list[str]:
+    """Turn a prose list ("contraindications include: a, b, c") into items.
+
+    Same splitting rules as the reaction lists: brackets hold, "and" never
+    splits a phrase, and a trailing qualifier clause stays with its item.
+    """
+    text = repair_label_text(text)
+    if not text:
+        return []
+    items: list[str] = []
+    for sentence in re.split(r"(?<=[.])\s+(?=[A-Z0-9])", text):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        # "Absolute contraindications to warfarin include: a, b, c" -- the list
+        # is what follows the colon; the lead-in is not an item.
+        # A colon only introduces a list when the words before it say so.
+        # "Oral LD50 (rat): 1 g/kg" is a label and its value, and stripping
+        # the label leaves a dose with nothing to say what it measures.
+        lead, _, tail = sentence.partition(":")
+        body = sentence
+        if (tail and len(lead) < 90 and _LIST_LEAD_IN.search(lead)
+                and ("," in tail or ";" in tail)):
+            body = tail
+        # The same lead-in also appears without a colon ("Absolute
+        # contraindications include Large esophageal varices, ...").
+        body = re.sub(r"^\s*[A-Z][^,.:]{0,80}?\binclude[sd]?\b\s*", "", body)
+        for item in _split_adr_items(body):
+            if _NOT_AN_ITEM.match(item.strip(" .")) or item.rstrip().endswith(":"):
+                continue
+            if _ADR_CONTINUATION.match(item) and items:
+                items[-1] += f", {item}"
+                continue
+            items.append(item[0].upper() + item[1:])
+
+    # The same item often arrives twice, once from each repeat of a sentence the
+    # source duplicated with different encoding damage.
+    seen: set[str] = set()
+    unique: list[str] = []
+    for item in items:
+        key = re.sub(r"[^a-z0-9]+", "", item.lower())
+        if not key or key in seen:
+            continue
+        # A repeated sentence can also arrive as two earlier items run together.
+        # If taking out what has already been listed leaves almost nothing, this
+        # item says nothing new.
+        remainder = key
+        for other in seen:
+            remainder = remainder.replace(other, "")
+        if len(remainder) < len(key) * 0.2:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique[:limit]
+
+
+def extract_adverse_effects(adr_text: str, drug: str, source: str) -> list[dict]:
+    """Turn a label's ADR paragraph into separate reactions, ranked.
+
+    This only reformats: every item keeps the sentence it came from in
+    `verbatim`, so the prescriber can read the original wording. A sentence
+    that opens with a qualifier ("Rare: low blood counts, anaphylaxis") passes
+    that qualifier to every item in it -- splitting on the comma alone would
+    quietly turn a rare reaction into an unqualified one.
+    """
+    if not adr_text:
+        return []
+    effects: list[dict] = []
+    for sentence in re.split(r"(?<=[.])\s+(?=[A-Z0-9])", adr_text):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        qualifier = _LEADING_QUALIFIER.match(sentence)
+        inherited = qualifier.group(1).lower() if qualifier else None
+        if inherited in ("infrequent", "less common"):
+            inherited = "uncommon"
+        elif inherited == "very rare":
+            inherited = "rare"
+        body = sentence[qualifier.end():] if qualifier else sentence
+        for item in _split_adr_items(body):
+            if _ADR_CONTINUATION.match(item) and effects:
+                # Put the clause back on the reaction it belongs to.
+                effects[-1]["effect"] += f", {item}"
+                continue
+            serious = bool(_ADR_SERIOUS.search(item))
+            frequency = _adr_frequency(item, inherited)
+            item = _BARE_FREQUENCY_BRACKET.sub("", item).strip(" .,")
+            if not item:
+                continue
+            effects.append({
+                "effect": item[0].upper() + item[1:],
+                "frequency": frequency,
+                "serious": serious,
+                "rank": 0 if serious else _ADR_RANK.get(frequency, 3),
+                "drug": drug,
+                "source": source,
+                "verbatim": sentence,
+            })
+    return effects
+
+
+def get_adverse_effect_lists(
+    cur: psycopg.Cursor, unique_ingredients: dict[str, dict]
+) -> tuple[list[dict], list[str]]:
+    """Ranked reactions for the prescribed drugs, and who has no list at all.
+
+    The ADR cards only cover ATC groups A01 to A07, so most prescriptions will
+    have drugs with no list here. Those are named, not left out: an empty tidy
+    list reads as "no reactions", which is the opposite of the truth.
+    """
+    if not table_exists(cur, "atc_safety_cards"):
+        return [], [u["generic_name"] for u in unique_ingredients.values()]
+
+    by_code = {
+        u.get("primary_atc"): u for u in unique_ingredients.values() if u.get("primary_atc")
+    }
+    effects: list[dict] = []
+    covered: set[str] = set()
+    if by_code:
+        cur.execute(
+            """
+            SELECT atc_code, drug_name, adrs, source_document
+            FROM atc_safety_cards
+            WHERE atc_code = ANY(%s) AND adrs IS NOT NULL
+            ORDER BY atc_code, drug_name
+            """,
+            (list(by_code.keys()),),
+        )
+        seen: dict[tuple[str, str], dict] = {}
+        for code, card_name, adrs, doc in cur.fetchall():
+            drug = by_code[code]["generic_name"]
+            covered.add(drug)
+            for effect in extract_adverse_effects(adrs, drug, f"{card_name} - {doc}"):
+                # A drug's oral and injection cards overlap. "Acute dystonia" and
+                # "Acute dystonia (young patients)" are one reaction, so they are
+                # matched on the text without its bracket and the more specific
+                # wording is the one kept.
+                plain = re.sub(r"\s*\([^)]*\)", "", effect["effect"]).strip().lower()
+                key = (drug, plain)
+                if key in seen:
+                    held = seen[key]
+                    if len(effect["effect"]) > len(held["effect"]):
+                        held["effect"] = effect["effect"]
+                        held["verbatim"] = effect["verbatim"]
+                    continue
+                seen[key] = effect
+                effects.append(effect)
+
+    effects.sort(key=lambda e: (e["rank"], e["drug"], e["effect"]))
+    no_list = sorted(
+        u["generic_name"] for u in unique_ingredients.values()
+        if u["generic_name"] not in covered
+    )
+    return effects, no_list
+
+
 def evaluate_phase6_registries(
     cur: psycopg.Cursor,
     unique_ingredients: dict[str, dict],
@@ -2139,14 +2452,23 @@ def evaluate_phase6_registries(
             cur,
             """
             SELECT
-                ingredient_id, organ_system, risk_tier, subtype, mechanism,
-                patient_modifiers, monitoring_guidance, evidence_source, ref_code
-            FROM ingredient_organ_toxicity
-            WHERE ingredient_id = ANY(%s)
+                o.ingredient_id, o.organ_system, o.risk_tier, o.subtype, o.mechanism,
+                o.patient_modifiers, o.monitoring_guidance, o.evidence_source, o.ref_code,
+                -- The CDSCO and NRCeS loaders pasted one label paragraph into
+                -- every organ a keyword touched: 1,498 of 1,772 rows repeat a
+                -- mechanism across systems. Such text describes no organ, so it
+                -- is marked here and never presented as a mechanism.
+                (SELECT COUNT(DISTINCT x.organ_system)
+                   FROM ingredient_organ_toxicity x
+                  WHERE x.ingredient_id = o.ingredient_id
+                    AND x.mechanism = o.mechanism) > 1 AS mechanism_is_label_text
+            FROM ingredient_organ_toxicity o
+            WHERE o.ingredient_id = ANY(%s)
             """,
             ing_ids,
         )
-        for iid, organ, rtier, subtype, mech, mods, mon, esrc, rcode in registry_rows:
+        for (iid, organ, rtier, subtype, mech, mods, mon, esrc, rcode,
+             generic_text) in registry_rows:
             u = unique_ingredients[iid]
             cited_refs.add(rcode)
             entry = {
@@ -2156,9 +2478,11 @@ def evaluate_phase6_registries(
                 "organ_system": organ,
                 "risk_tier": rtier,
                 "subtype": subtype,
-                "mechanism": mech,
-                "patient_modifiers": mods,
-                "monitoring_guidance": mon,
+                "mechanism": repair_label_text(mech),
+                "mechanism_is_label_text": bool(generic_text),
+                "mechanism_points": split_clinical_list(mech, limit=8),
+                "patient_modifiers": repair_label_text(mods),
+                "monitoring_guidance": repair_label_text(mon),
                 "evidence_source": esrc,
                 "ref_code": rcode,
             }
@@ -2812,6 +3136,9 @@ def audit_prescription(body: PrescriptionAuditRequest):
             pathway_crossings = find_pathway_crossings(unique_ingredients, ddi_alerts, prodrug_map)
             pathway_load = shared_pathway_load(unique_ingredients)
             pk_profiles = get_pk_profiles(cur, list(unique_ingredients.keys()))
+            adverse_effects_ranked, adr_no_list = get_adverse_effect_lists(
+                cur, unique_ingredients
+            )
             molecular_targets_by_ingredient = [
                 {
                     "ingredient_id": u["ingredient_id"],
@@ -2836,10 +3163,15 @@ def audit_prescription(body: PrescriptionAuditRequest):
                     "ingredient_id": u["ingredient_id"],
                     "generic_name": u["generic_name"],
                     "brands": sorted(set(u["brands"])),
-                    "indication": u["nrces_indication"],
-                    "contraindication": u["nrces_contraindication"],
-                    "toxicity": u["nrces_toxicity"],
-                    "drug_interactions": u["nrces_interactions_text"],
+                    "indication": repair_label_text(u["nrces_indication"]),
+                    "contraindication": repair_label_text(u["nrces_contraindication"]),
+                    "toxicity": repair_label_text(u["nrces_toxicity"]),
+                    "drug_interactions": repair_label_text(u["nrces_interactions_text"]),
+                    # The same prose as separate points, for the screen. The
+                    # full text above stays, so nothing is lost by reading it
+                    # as a list instead of a wall of red.
+                    "contraindication_items": split_clinical_list(u["nrces_contraindication"]),
+                    "toxicity_items": split_clinical_list(u["nrces_toxicity"]),
                 }
                 for u in unique_ingredients.values()
                 if any((u["nrces_contraindication"], u["nrces_toxicity"], u["nrces_interactions_text"]))
@@ -3010,6 +3342,11 @@ def audit_prescription(body: PrescriptionAuditRequest):
         "phase6_registries": phase6_registries,
         "nrces_interaction_mentions": nrces_interaction_mentions,
         "nrces_safety_profiles": nrces_safety_profiles,
+        # Reactions as separate, ranked items instead of a paragraph. Reformatted
+        # only: each keeps the sentence it came from, and the drugs with no list
+        # are named rather than silently left out.
+        "adverse_effects_ranked": adverse_effects_ranked,
+        "adverse_effects_no_list": adr_no_list,
         "references_cited": references_cited,
     }
     result["risk_scores"] = score_audit(result, body.patient_context)

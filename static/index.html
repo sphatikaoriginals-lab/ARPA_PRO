@@ -1871,10 +1871,21 @@
               ? rows.map((r) => r.risk_tier).sort((x, y) => (tierRank[y] || 0) - (tierRank[x] || 0))[0]
               : null);
 
+        // The audit already decides which findings need action on THIS
+        // prescription; the rest is reference. Flagging every system that has
+        // any registry row lit 7 of 8 on a routine prescription, which is the
+        // noise that split exists to remove.
+        const actionableRows = (p6.organ_actionable_by_system || {})[o.key] || [];
+        const referenceRows = (p6.organ_reference_by_system || {})[o.key] || [];
+        const extraSignal = hasSignal && !rows.length; // QT / serotonin / eGFR / pregnancy
+        const isActionable = actionableRows.length > 0 || extraSignal;
+
         return {
-          key: o.key, title: o.title, riskTier,
-          level: hasHigh ? "High Established Signal" : (hasSignal ? "Moderate / Conditional Signal" : "No Direct Registry Flag"),
-          badgeCls: hasHigh ? "b-crit" : (hasSignal ? "b-warn" : "b-muted"),
+          key: o.key, title: o.title, riskTier, actionableRows, referenceRows,
+          level: hasHigh ? "High Established Signal"
+            : (isActionable ? "Moderate / Conditional Signal"
+              : (referenceRows.length ? "Reference profile only" : "No Direct Registry Flag")),
+          badgeCls: hasHigh ? "b-crit" : (isActionable ? "b-warn" : "b-muted"),
           ingredients: Array.from(matchedIngs),
           mechanism: reasons.length ? reasons.slice(0, 3).join(" | ") : "No direct match in Phase 6 structured organ registry (absence of flag does not prove zero risk).",
           patientFactor,
@@ -1928,6 +1939,7 @@
         pkProfiles: audit.pk_profiles || {},
         phase6: p6, organCards: buildOrganToxicityCards(list, audit, pat),
         adverseEffects: audit.nrces_safety_profiles || [], nrcesMentions: audit.nrces_interaction_mentions || [],
+        adrRanked: audit.adverse_effects_ranked || [], adrNoList: audit.adverse_effects_no_list || [],
         physRisks: phys.risks, references: audit.references_cited || [], rawAudit: audit,
       };
     }
@@ -2155,21 +2167,9 @@
             <div class="card-muted" style="font-size:0.76rem;">Ref: ${esc(d.ref_code)} &bull; ${esc(d.evidence_basis)}</div>
           </div>`).join("") : `<div class="card-muted">No documented pairwise DDIs identified across ${a.assessedPairs} API pairs.</div>`;
       } else if (categoryId === "adr") {
-        body.innerHTML = (a.adverseEffects.length ? a.adverseEffects.map((p) => `
-          <div class="row-item" style="flex-direction:column;align-items:flex-start;">
-            <strong>${esc(p.generic_name)} <span class="card-muted">(${esc(p.brands.join(", "))})</span></strong>
-            ${p.contraindication ? `<div style="font-size:0.84rem;color:var(--crit);"><strong>Contraindications:</strong> ${esc(p.contraindication)}</div>` : ""}
-            ${p.toxicity ? `<div style="font-size:0.84rem;"><strong>Toxicity / ADR:</strong> ${esc(p.toxicity)}</div>` : ""}
-          </div>`).join("") : `<div class="card-muted">No NRCeS ADR profiles populated for these ingredients.</div>`)
-          + ((a.nrcesMentions || []).length ? `<div class="row-item" style="flex-direction:column;align-items:flex-start;"><strong>NRCeS Label Cross-Mentions:</strong>${a.nrcesMentions.map((m) => `<div style="font-size:0.82rem;margin-top:4px;">&bull; <strong>${esc(m.source_ingredient)}</strong> mentions <strong>${esc(m.mentioned_ingredient)}</strong>: ${esc(m.excerpt)}</div>`).join("")}</div>` : "");
+        body.innerHTML = adrModalHtml(a);
       } else if (categoryId === "organ") {
-        body.innerHTML = a.organCards.map((c) => `
-          <div class="row-item" style="flex-direction:column;align-items:flex-start;">
-            <div style="display:flex;justify-content:space-between;width:100%;gap:8px;"><strong>${esc(c.title)}</strong><span class="badge ${c.badgeCls}">${esc(c.level)}</span></div>
-            <div style="font-size:0.83rem;"><strong>Ingredients:</strong> ${c.ingredients.length ? esc(c.ingredients.join(", ")) : "None flagged"}</div>
-            <div style="font-size:0.83rem;"><strong>Signal / Mechanism:</strong> ${esc(c.mechanism)}</div>
-            <div style="font-size:0.83rem;color:var(--accent);"><strong>Monitoring:</strong> ${esc(c.monitoring)}</div>
-          </div>`).join("");
+        body.innerHTML = organModalHtml(a);
       } else if (categoryId === "enzymes_proteins") {
         body.innerHTML = ((a.sharedTargets || []).length ? `<div class="row-item" style="flex-direction:column;align-items:flex-start;border-color:var(--warn);"><strong>Shared Human Protein Targets (${a.sharedTargets.length})</strong>${a.sharedTargets.map((st) => `<div style="font-size:0.83rem;margin-top:4px;">&bull; <strong>${esc(st.target_name)}</strong> (${esc(st.primary_gene_symbol || st.primary_uniprot_id || st.target_id)}) &mdash; ${esc(st.interaction_pattern)}: ${st.drugs.map((d) => `${esc(d.generic_name)} [${esc(d.action_type)}]`).join(" + ")}</div>`).join("")}</div>` : "")
           + (a.pkRecords.length ? `<div class="row-item" style="flex-direction:column;align-items:flex-start;"><strong>Metabolic Enzymes &amp; Transporters (ICH M12)</strong>${a.pkRecords.map((m) => `<div style="font-size:0.83rem;margin-top:4px;">&bull; <strong>${esc(m.generic_name)}</strong> &rarr; <span class="badge b-info">${esc(m.pathway_name)} ${esc(m.role)}</span> (${esc(m.potency_or_class)})</div>`).join("")}</div>` : "")
@@ -3481,6 +3481,232 @@
       },
     };
 
+    // Reactions as a ranked list. Serious ones lead, whatever their frequency,
+    // with the frequency printed on each so a rare-but-dangerous one is never
+    // dressed up as common. Hovering a bullet shows the label's own sentence.
+    const ADR_GROUPS = [
+      { rank: 0, label: "Serious — act on these first", cls: "b-crit" },
+      { rank: 1, label: "Very common", cls: "b-warn" },
+      { rank: 2, label: "Common", cls: "b-warn" },
+      { rank: 3, label: "Reported, frequency not stated", cls: "b-info" },
+      { rank: 4, label: "Uncommon", cls: "b-info" },
+      { rank: 5, label: "Rare", cls: "b-info" },
+    ];
+
+    function adrFindingsHtml(a) {
+      const blocks = [];
+      const alerts = a.rawAudit?.allergy?.alerts || [];
+      const reassurances = a.rawAudit?.allergy?.reassurances || [];
+      const ranked = a.adrRanked || [];
+      const noList = a.adrNoList || [];
+
+      if (alerts.length) {
+        blocks.push(`<div style="margin-top:10px;">
+          <div class="card-muted" style="font-size:0.74rem;font-weight:700;">Patient allergy (${alerts.length})</div>
+          ${alerts.slice(0, 4).map((al) => `
+            <div style="padding:6px 0;border-top:1px solid var(--border);">
+              <div style="font-size:0.8rem;font-weight:700;">
+                ${esc(al.kind === "excipient" ? "Excipient" : "Allergy")}: ${esc(al.generic_name)} / ${esc(al.allergy_class || "")}
+                <span class="badge b-crit" style="font-size:0.62rem;">${esc(al.severity)}</span>
+              </div>
+              <div class="card-muted" style="font-size:0.75rem;margin-top:2px;">${esc(al.clinical_management || "")}</div>
+            </div>`).join("")}
+        </div>`);
+      }
+
+      if (ranked.length) {
+        const byDrug = {};
+        ranked.forEach((e) => { (byDrug[e.drug] = byDrug[e.drug] || []).push(e); });
+        const drugBlocks = Object.keys(byDrug).sort().map((drug) => {
+          const groups = ADR_GROUPS.map((g) => {
+            const items = byDrug[drug].filter((e) => e.rank === g.rank);
+            if (!items.length) return "";
+            return `<div style="margin-top:5px;">
+              <span class="badge ${g.cls}" style="font-size:0.62rem;">${esc(g.label)}</span>
+              <ul style="margin:4px 0 0 16px;padding:0;font-size:0.8rem;line-height:1.5;">
+                ${items.map((e) => `<li title="${esc(e.verbatim)}">${esc(e.effect)}${
+                    e.rank === 0 && e.frequency !== "not stated"
+                      ? ` <span class="card-muted">(${esc(e.frequency)})</span>` : ""
+                  }</li>`).join("")}
+              </ul></div>`;
+          }).join("");
+          return `<div style="padding:8px 0;border-top:1px solid var(--border);">
+            <div style="font-size:0.82rem;font-weight:700;">${esc(drug)}
+              <span class="card-muted" style="font-weight:400;">· ${byDrug[drug].length} reported reaction(s)</span></div>
+            ${groups}</div>`;
+        }).join("");
+        blocks.push(`<div style="margin-top:10px;">
+          <div class="card-muted" style="font-size:0.74rem;font-weight:700;">Reported adverse reactions (${ranked.length})</div>
+          <div style="max-height:340px;overflow:auto;">${drugBlocks}</div>
+        </div>`);
+      }
+
+      if (noList.length) {
+        blocks.push(`<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);">
+          <div class="badge b-muted" style="font-size:0.62rem;">No reaction list on file</div>
+          <div class="card-muted" style="font-size:0.76rem;margin-top:4px;">
+            ARPA holds no adverse-reaction list for ${esc(noList.join(", "))}.
+            This is a gap in the data, not a sign that these are free of reactions — read the pack insert.
+          </div></div>`);
+      }
+
+      if (reassurances.length) {
+        blocks.push(`<div style="margin-top:10px;">
+          ${reassurances.slice(0, 2).map((r) => `
+            <div style="padding:6px 0;border-top:1px solid var(--border);">
+              <div style="font-size:0.8rem;font-weight:700;">Checked: not a reason to avoid ${esc(r.generic_name)}</div>
+              <div class="card-muted" style="font-size:0.75rem;margin-top:2px;">${esc(r.clinical_management)}</div>
+            </div>`).join("")}
+        </div>`);
+      }
+
+      // The monograph text stays available, below the list it was turned into.
+      const monos = (a.adverseEffects || []).filter((p) => p.contraindication || p.toxicity);
+      if (monos.length) {
+        blocks.push(`<div style="margin-top:10px;">
+          <div class="card-muted" style="font-size:0.74rem;font-weight:700;">Contraindications and overdose notes (${monos.length})</div>
+          ${monos.slice(0, 5).map((p) => `
+            <div style="padding:6px 0;border-top:1px solid var(--border);">
+              <div style="font-size:0.8rem;font-weight:700;">${esc(p.generic_name)}</div>
+              <div class="card-muted" style="font-size:0.75rem;margin-top:2px;">${esc(cleanClinicalOneLiner(p.contraindication || p.toxicity || "", 230))}</div>
+            </div>`).join("")}
+        </div>`);
+      }
+      return blocks.join("");
+    }
+
+    // Organ toxicity, in the order a prescriber needs it: what to act on here,
+    // then the reference profile, then the systems nothing matched. A finding
+    // whose "mechanism" is a label paragraph the loader pasted into every organ
+    // is shown as label text, because it describes no organ.
+    function organModalHtml(a) {
+      const cards = a.organCards || [];
+      const act = cards.filter((c) => c.badgeCls !== "b-muted");
+      const ref = cards.filter((c) => c.badgeCls === "b-muted" && (c.referenceRows || []).length);
+      const none = cards.filter((c) => c.badgeCls === "b-muted" && !(c.referenceRows || []).length);
+
+      const finding = (r) => {
+        // A mechanism is usually one sentence and stays one. Bullets are for
+        // text that is actually a list -- splitting "Crosses placenta,
+        // inhibiting fetal vitamin K-dependent bone proteins" into two points
+        // breaks a single clause in half.
+        const mech = r.mechanism || "";
+        const asList = !r.mechanism_is_label_text
+          && (r.mechanism_points || []).length >= 3 && mech.length > 200;
+        const points = asList
+          ? `<ul style="margin:3px 0 0 18px;padding:0;">${r.mechanism_points.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`
+          : `<div style="margin-top:2px;">${esc(mech)}</div>`;
+        return `<li style="margin-bottom:7px;">
+          <strong>${esc(r.generic_name)}</strong>
+          <span class="card-muted">&mdash; ${esc(r.subtype)}</span>
+          ${r.mechanism_is_label_text
+            ? `<div class="card-muted" style="font-size:0.78rem;margin-top:2px;">
+                 Label text, not an organ-specific mechanism &mdash; the loader copied this
+                 paragraph into every organ system it touched.</div>
+               <details style="margin-top:3px;"><summary class="card-muted" style="font-size:0.76rem;cursor:pointer;">What the label says</summary>
+                 <div class="card-muted" style="font-size:0.78rem;margin-top:3px;">${esc(r.mechanism || "")}</div></details>`
+            : points}
+          ${(r.why_flagged || []).length ? `<div style="font-size:0.78rem;color:var(--warn);margin-top:3px;">Flagged because: ${esc(r.why_flagged.join("; "))}</div>` : ""}
+        </li>`;
+      };
+
+      const card = (c, open) => `
+        <div class="row-item" style="flex-direction:column;align-items:flex-start;${c.badgeCls === "b-crit" ? "border-color:var(--crit);" : ""}">
+          <div style="display:flex;justify-content:space-between;width:100%;gap:8px;">
+            <strong>${esc(c.title)}</strong><span class="badge ${c.badgeCls}">${esc(c.level)}</span></div>
+          <div style="font-size:0.82rem;"><strong>Drugs:</strong> ${c.ingredients.length ? esc(c.ingredients.join(", ")) : "None flagged"}</div>
+          <div style="font-size:0.82rem;"><strong>Patient factor:</strong> ${esc(c.patientFactor)}</div>
+          ${(c.actionableRows || []).length ? `<div style="margin-top:6px;width:100%;">
+              <span class="badge b-warn">Act on this prescription</span>
+              <ul style="margin:6px 0 0 18px;padding:0;font-size:0.83rem;line-height:1.55;">
+                ${c.actionableRows.map(finding).join("")}</ul></div>` : ""}
+          ${(c.referenceRows || []).length ? `<details style="margin-top:6px;width:100%;" ${open ? "" : ""}>
+              <summary class="card-muted" style="font-size:0.8rem;cursor:pointer;">
+                Reference profile (${c.referenceRows.length}) &mdash; no action indicated for this patient</summary>
+              <ul style="margin:6px 0 0 18px;padding:0;font-size:0.82rem;line-height:1.55;">
+                ${c.referenceRows.map(finding).join("")}</ul></details>` : ""}
+          ${!(c.actionableRows || []).length && !(c.referenceRows || []).length
+            ? `<div class="card-muted" style="font-size:0.82rem;margin-top:5px;">${esc(c.mechanism)}</div>` : ""}
+          <div style="font-size:0.82rem;color:var(--accent);margin-top:6px;"><strong>Monitoring:</strong> ${esc(c.monitoring)}</div>
+        </div>`;
+
+      return (act.length
+          ? `<div class="card-muted" style="font-size:0.8rem;margin-bottom:8px;">${act.length} of ${cards.length} systems need action on this prescription.</div>`
+            + act.map((c) => card(c, true)).join("")
+          : `<div class="card-muted" style="margin-bottom:8px;">No organ system needs action on this prescription. The reference profiles below are kept so nothing is hidden.</div>`)
+        + (ref.length ? `<details style="margin-top:10px;"><summary class="card-muted" style="cursor:pointer;">
+              Reference profiles: ${ref.length} more system(s) with registry entries</summary>
+              <div style="margin-top:8px;">${ref.map((c) => card(c, false)).join("")}</div></details>` : "")
+        + (none.length ? `<div class="row-item" style="flex-direction:column;align-items:flex-start;margin-top:8px;">
+              <strong>No registry entry</strong>
+              <div style="font-size:0.82rem;">${esc(none.map((c) => c.title).join(", "))}.
+              Absence of a flag does not prove zero risk.</div></div>` : "");
+    }
+
+    // The same reactions, in the full-screen breakdown. Reported reactions are
+    // ranked and grouped per drug; contraindications are points, not a wall of
+    // red prose, with the label's full wording kept underneath.
+    function adrModalHtml(a) {
+      const ranked = a.adrRanked || [];
+      const byDrug = {};
+      ranked.forEach((e) => { (byDrug[e.drug] = byDrug[e.drug] || []).push(e); });
+      const profiles = a.adverseEffects || [];
+      const drugs = [...new Set([...Object.keys(byDrug), ...profiles.map((p) => p.generic_name)])].sort();
+      if (!drugs.length && !(a.nrcesMentions || []).length) {
+        return `<div class="card-muted">No adverse-reaction record for these ingredients. That is a gap in the data, not a finding of safety.</div>`;
+      }
+
+      const blocks = drugs.map((drug) => {
+        const profile = profiles.find((p) => p.generic_name === drug);
+        const effects = byDrug[drug] || [];
+        const groups = ADR_GROUPS.map((g) => {
+          const items = effects.filter((e) => e.rank === g.rank);
+          if (!items.length) return "";
+          return `<div style="margin-top:7px;">
+            <span class="badge ${g.cls}">${esc(g.label)}</span>
+            <ul style="margin:5px 0 0 18px;padding:0;font-size:0.84rem;line-height:1.6;">
+              ${items.map((e) => `<li title="${esc(e.verbatim)}">${esc(e.effect)}${
+                  e.rank === 0 && e.frequency !== "not stated"
+                    ? ` <span class="card-muted">(${esc(e.frequency)})</span>` : ""}</li>`).join("")}
+            </ul></div>`;
+        }).join("");
+
+        const contra = (profile?.contraindication_items || []);
+        const tox = (profile?.toxicity_items || []);
+        const listBlock = (title, items, colour, full) => items.length ? `
+          <div style="margin-top:7px;">
+            <strong style="font-size:0.84rem;color:${colour};">${esc(title)}</strong>
+            <ul style="margin:5px 0 0 18px;padding:0;font-size:0.84rem;line-height:1.6;">
+              ${items.map((x) => `<li>${esc(x)}</li>`).join("")}
+            </ul>
+            ${full ? `<details style="margin-top:4px;"><summary class="card-muted" style="font-size:0.76rem;cursor:pointer;">Label wording in full</summary>
+              <div class="card-muted" style="font-size:0.78rem;margin-top:4px;">${esc(full)}</div></details>` : ""}
+          </div>` : "";
+
+        return `<div class="row-item" style="flex-direction:column;align-items:flex-start;">
+          <strong>${esc(drug)} ${profile?.brands?.length ? `<span class="card-muted">(${esc(profile.brands.join(", "))})</span>` : ""}</strong>
+          ${effects.length ? groups : `<div class="card-muted" style="font-size:0.8rem;margin-top:5px;">
+              No reported-reaction list on file for this drug — read the pack insert.</div>`}
+          ${listBlock("Contraindications", contra, "var(--crit)", profile?.contraindication)}
+          ${listBlock("Toxicity / overdose", tox, "var(--text-main)", profile?.toxicity)}
+        </div>`;
+      }).join("");
+
+      const noList = (a.adrNoList || []).filter((d) => !profiles.some((p) => p.generic_name === d));
+      const gap = noList.length ? `<div class="row-item" style="flex-direction:column;align-items:flex-start;border-color:var(--warn);">
+          <strong>No adverse-reaction list on file</strong>
+          <div style="font-size:0.83rem;">ARPA holds no reaction list for ${esc(noList.join(", "))}.
+          This is a gap in the data, not a sign that these are free of reactions — read the pack insert.</div>
+        </div>` : "";
+
+      const mentions = (a.nrcesMentions || []).length ? `<div class="row-item" style="flex-direction:column;align-items:flex-start;">
+          <strong>NRCeS label cross-mentions</strong>
+          ${a.nrcesMentions.map((m) => `<div style="font-size:0.82rem;margin-top:4px;">&bull; <strong>${esc(m.source_ingredient)}</strong> mentions <strong>${esc(m.mentioned_ingredient)}</strong>: ${esc(m.excerpt)}</div>`).join("")}
+        </div>` : "";
+
+      return blocks + gap + mentions;
+    }
+
     // The findings themselves, straight from the audit. The AI paragraph below
     // them is a summary; this is the evidence, and it is never left out.
     function categoryFindingsHtml(a, key) {
@@ -3527,25 +3753,7 @@
           ))
         );
       } else if (key === "adr") {
-        (a.rawAudit?.allergy?.alerts || []).slice(0, 4).forEach((al) =>
-          rows.push(line(
-            `${al.kind === "excipient" ? "Excipient" : "Allergy"}: ${al.generic_name} / ${al.allergy_class || ""} — ${al.severity}`,
-            al.clinical_management || al.reason || al.explanation || "",
-            al.kind === "excipient" ? (al.confidence === "confirmed" ? "label-confirmed" : "general knowledge") : ""
-          ))
-        );
-        // A row that says an allergen is NOT a reason to avoid the drug is shown
-        // too: it answers the question the prescriber was about to ask.
-        (a.rawAudit?.allergy?.reassurances || []).slice(0, 2).forEach((r) =>
-          rows.push(line(`Not a reason to avoid: ${r.generic_name}`, r.clinical_management, "checked"))
-        );
-        (a.adverseEffects || []).slice(0, 5).forEach((p) =>
-          rows.push(line(
-            p.generic_name,
-            cleanClinicalOneLiner(p.contraindication || p.toxicity || "", 230),
-            p.contraindication ? "contraindication" : "toxicity"
-          ))
-        );
+        return adrFindingsHtml(a);
       }
       if (!rows.length) return "";
       return `<div style="margin-top:10px;">
@@ -3612,6 +3820,16 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
    if (categoryKey === "adr") {
      return {
        overall_risk: a.overallRisk,
+       // Without these the brief was writing "no specific rules matched" over a
+       // card that lists anaphylaxis.
+       serious_reactions: (a.adrRanked || []).filter((e) => e.rank === 0)
+         .slice(0, 6).map((e) => `${e.effect} (${e.drug}, ${e.frequency})`),
+       common_reactions: (a.adrRanked || []).filter((e) => e.rank === 1 || e.rank === 2)
+         .slice(0, 8).map((e) => `${e.effect} (${e.drug})`),
+       other_reactions_count: (a.adrRanked || []).filter((e) => e.rank >= 3).length,
+       drugs_with_no_reaction_list: a.adrNoList || [],
+       allergy_alerts: (a.rawAudit?.allergy?.alerts || []).slice(0, 3).map((x) =>
+         `${x.generic_name} / ${x.allergy_class} - ${x.severity}`),
        nrces_safety_profiles: (a.adverseEffects || []).slice(0, 4).map((p) => ({
          generic_name: p.generic_name,
          contraindication: cleanClinicalOneLiner(p.contraindication || "", 220),
@@ -3651,6 +3869,11 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
    const a = liveState || APP.lastAnalysis;
    const container = document.getElementById("s1CategoryDetailCard");
    if (!a || !container) return;
+
+   // Where ARPA holds a serious reaction, the deterministic line names it. The
+   // brief kept writing "no rule matched the ADR category" over a card that
+   // lists anaphylaxis, so it does not get to speak for this one.
+   if (categoryKey === "adr" && (a.adrRanked || []).some((e) => e.rank === 0)) return;
 
    const tpl = CATEGORY_META_TEMPLATES[categoryKey] || CATEGORY_META_TEMPLATES.ddi;
    try {
@@ -3730,6 +3953,12 @@ function buildCategoryAuditSlice(categoryKey, liveState) {
           suggestedStep = "Do not give this drug; choose one outside the class the patient reacted to.";
           monitoringPlan = "Record the reaction in the patient's file.";
           evidenceSource = "ARPA allergy classes";
+        } else if (categoryKey === "adr" && (a.adrRanked || []).some((e) => e.rank === 0)) {
+          const serious = a.adrRanked.filter((e) => e.rank === 0);
+          why = `${serious.length} serious reaction(s) on file: ${serious.slice(0, 3).map((e) => `${e.effect.toLowerCase()} (${e.drug}, ${e.frequency})`).join("; ")}.`;
+          suggestedStep = "Tell the patient which of these to come back for, and check the pack insert for the rest.";
+          monitoringPlan = "Watch for the serious reactions listed first; the common ones are usually self-limiting.";
+          evidenceSource = "ATC drug safety reference cards (not clinician reviewed)";
         } else if (categoryKey === "adr" && a.adverseEffects?.length) {
           const topAdr = a.adverseEffects[0];
           const drugNames = a.adverseEffects.map((x) => x.generic_name).join(", ");

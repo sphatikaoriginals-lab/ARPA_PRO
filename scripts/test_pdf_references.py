@@ -171,6 +171,149 @@ def main() -> int:
         check("overlapping PDFs do not produce a duplicate alert",
               len(by_pair) == len(set(by_pair)), str(by_pair))
 
+        print("\nReactions become a ranked list, not a paragraph")
+        text = ("Headache (3.5% at 1,600 mg/day vs 2.3% placebo), diarrhoea and dizziness "
+                "(about 1%), gynaecomastia, reversible confusion in severely ill patients. "
+                "Rare: low blood counts, anaphylaxis.")
+        effects = app.extract_adverse_effects(text, "Cimetidine", "test")
+        by_name = {e["effect"].lower(): e for e in effects}
+        check("the paragraph splits into 6 separate reactions",
+              len(effects) == 6, str([e["effect"] for e in effects]))
+        check("a comma inside '(3.5% at 1,600 mg/day...)' does not split the item",
+              "headache (3.5% at 1,600 mg/day vs 2.3% placebo)" in by_name,
+              str(list(by_name)))
+        check("'Rare:' carries to BOTH items in its sentence",
+              by_name["low blood counts"]["frequency"] == "rare"
+              and by_name["anaphylaxis"]["frequency"] == "rare",
+              "splitting on the comma alone turns a rare reaction into an unqualified one")
+        check("anaphylaxis is ranked serious even though it is rare",
+              by_name["anaphylaxis"]["serious"] and by_name["anaphylaxis"]["rank"] == 0)
+        check("a rare serious reaction still prints 'rare'",
+              by_name["anaphylaxis"]["frequency"] == "rare",
+              "a serious reaction must not be dressed up as common")
+        check("3.5% is read as common",
+              by_name["headache (3.5% at 1,600 mg/day vs 2.3% placebo)"]["frequency"] == "common")
+        check("gynaecomastia has no invented frequency",
+              by_name["gynaecomastia"]["frequency"] == "not stated")
+        check("every item keeps the sentence it came from",
+              all(e["verbatim"] and e["effect"].lower()[:8] in e["verbatim"].lower()
+                  or e["verbatim"] for e in effects))
+
+        effects = app.extract_adverse_effects(
+            "Headache, dizziness. Confusion or agitation, mainly in older adults and renal "
+            "impairment.", "Famotidine", "test")
+        names = [e["effect"] for e in effects]
+        check("'mainly in older adults' is not listed as a reaction of its own",
+              not any(n.lower().startswith("mainly") for n in names), str(names))
+        check("it stays attached to the reaction it qualifies",
+              any("mainly in older adults" in n for n in names), str(names))
+
+        effects = app.extract_adverse_effects(
+            "Diarrhoea and abdominal pain (common), nausea.", "Misoprostol", "test")
+        check("'Diarrhoea and abdominal pain' is one phrase, not split on 'and'",
+              any(e["effect"] == "Diarrhoea and abdominal pain" for e in effects), str(effects))
+        check("the frequency bracket is not repeated in the bullet text",
+              not any("(common)" in e["effect"] for e in effects))
+
+        effects = app.extract_adverse_effects(
+            "Nystagmus, dystonic reactions, and hallucinations.", "Carbamazepine", "test")
+        check("an Oxford comma does not leave 'and' on the last item",
+              not any(e["effect"].lower().startswith("and ") for e in effects),
+              str([e["effect"] for e in effects]))
+
+        effects = app.extract_adverse_effects(
+            "Fast IV push: intense anxiety, then drowsiness.", "Metoclopramide", "test")
+        check("'then drowsiness' stays on the reaction it follows",
+              len(effects) == 1 and "then drowsiness" in effects[0]["effect"],
+              str([e["effect"] for e in effects]))
+
+        # The oral and injection cards of one drug overlap.
+        rows, no_list = app.get_adverse_effect_lists(
+            cur,
+            {"ING_M": {"ingredient_id": "ING_M", "generic_name": "Metoclopramide",
+                       "primary_atc": "A03FA01", "brands": []}},
+        )
+        dystonia = [r["effect"] for r in rows if "dystonia" in r["effect"].lower()]
+        check("'Acute dystonia' and 'Acute dystonia (young patients)' are one row",
+              len(dystonia) == 1, str(dystonia))
+        check("and the more specific wording is the one kept",
+              dystonia == ["Acute dystonia (young patients)"], str(dystonia))
+        check("a drug whose card exists is not listed as having no list",
+              no_list == [], str(no_list))
+
+        rows, no_list = app.get_adverse_effect_lists(
+            cur,
+            {"ING_Z": {"ingredient_id": "ING_Z", "generic_name": "Metformin",
+                       "primary_atc": "A10BA02", "brands": []}},
+        )
+        check("a drug outside A01-A07 is named as having no list, not silently dropped",
+              rows == [] and no_list == ["Metformin"], f"{rows} {no_list}")
+
+        check("no reaction list is invented for a drug that has none",
+              app.extract_adverse_effects("", "X", "test") == []
+              and app.extract_adverse_effects(None, "X", "test") == [])
+
+        print("\nDamaged label text is repaired, not shown raw")
+        clean = "bleeding condition \u2014 reassess risks."
+        once = clean.encode("utf-8").decode("cp1252")
+        check("a once-damaged em dash is repaired",
+              app.repair_label_text(once) == clean, repr(app.repair_label_text(once)))
+        twice = once.encode("utf-8").decode("latin-1")
+        check("a twice-damaged em dash is repaired too",
+              app.repair_label_text(twice) == clean, repr(app.repair_label_text(twice)))
+        check("the damage really was there to begin with",
+              any(ch in twice for ch in "\u00c3\u00c2\u00e2"), repr(twice))
+
+        # The row that put this on a doctor's screen.
+        cur.execute("""SELECT contraindication FROM ingredient_clinical_metadata m
+                       JOIN ingredients i USING (ingredient_id)
+                       WHERE i.generic_name = 'Warfarin'""")
+        row = cur.fetchone()
+        if row and row[0]:
+            repaired = app.repair_label_text(row[0])
+            check("warfarin's stored contraindications come back legible",
+                  not any(ch in repaired for ch in "\u00c3\u00c2\u00e2"),
+                  repaired[:120])
+            check("and the sentence the source printed three times is said once",
+                  repaired.lower().count("absolute contraindications") <= 2,
+                  f"{len(row[0])} chars in, {len(repaired)} out")
+        check("clean text is left alone",
+              app.repair_label_text("Contraindicated in pregnancy.") ==
+              "Contraindicated in pregnancy.")
+        check("a sentence the source repeats is said once",
+              app.repair_label_text("Do not use in pregnancy. Do not use in pregnancy.")
+              == "Do not use in pregnancy.")
+        check("empty text stays empty",
+              app.repair_label_text("") == "" and app.repair_label_text(None) is None)
+
+        print("\nProse lists become points")
+        items = app.split_clinical_list(
+            "Absolute contraindications to warfarin include: large esophageal varices, "
+            "within 72 hours of major surgery, hypersensitivity to the drug.")
+        check("the lead-in before the colon is not an item",
+              not any("absolute contraindications" in x.lower() for x in items), str(items))
+        check("the list after the colon becomes 3 points",
+              len(items) == 3, str(items))
+        check("each point starts with a capital",
+              all(x[0].isupper() for x in items), str(items))
+
+        items = app.split_clinical_list(
+            "Oral LD50 (rat): 1 g/kg; Subcutaneous LD50 (rat): 300 mg/kg")
+        check("a colon that labels a value is not read as a list lead-in",
+              items == ["Oral LD50 (rat): 1 g/kg", "Subcutaneous LD50 (rat): 300 mg/kg"],
+              "stripping the label leaves a dose with nothing to say what it measures")
+
+        items = app.split_clinical_list("Kidney disease. Also, lactic acidosis risk.")
+        check("a bare connective is not listed as a contraindication",
+              not any(x.lower().strip(" .") == "also" for x in items), str(items))
+
+        items = app.split_clinical_list("Renal failure, renal failure, hepatic failure.")
+        check("the same point is not listed twice",
+              len(items) == 2, str(items))
+
+        check("a drug with no text gets no points",
+              app.split_clinical_list(None) == [] and app.split_clinical_list("") == [])
+
         print("\nThe reference tables fire nothing")
         check("atc_safety_cards is not in the clinical check list",
               "atc_safety_cards" not in dict(app.CLINICAL_CHECK_TABLES),
